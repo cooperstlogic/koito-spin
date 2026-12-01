@@ -9,12 +9,15 @@ import (
 	"github.com/gabehf/koito/internal/db"
 )
 
+// maxInterestBuckets bounds opts.Buckets, which sizes the returned slice.
+const maxInterestBuckets = 500
+
 // GetInterest computes N evenly-spaced listen-count buckets spanning the entity's
 // entire listen history. The PG implementation used generate_series + EXTRACT(EPOCH);
 // here we fetch all timestamps in Go and do the bucketing in memory.
 func (s *Sqlite) GetInterest(ctx context.Context, opts db.GetInterestOpts) ([]db.InterestBucket, error) {
-	if opts.Buckets == 0 {
-		return nil, errors.New("GetInterest: bucket count must be provided")
+	if opts.Buckets < 1 || opts.Buckets > maxInterestBuckets {
+		return nil, fmt.Errorf("GetInterest: bucket count must be from 1 to %d, got %d", maxInterestBuckets, opts.Buckets)
 	}
 
 	var query string

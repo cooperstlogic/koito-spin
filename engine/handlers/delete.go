@@ -24,7 +24,7 @@ func DeleteListenHandler(store db.ListenStore) http.HandlerFunc {
 			return
 		}
 
-		trackID, err := strconv.Atoi(trackIDStr)
+		trackID, err := atoi32(trackIDStr)
 		if err != nil {
 			l.Debug().AnErr("error", err).Msg("DeleteListenHandler: Invalid track ID")
 			utils.WriteError(w, "invalid id", http.StatusBadRequest)

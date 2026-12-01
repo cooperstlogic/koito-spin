@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/logger"
@@ -98,10 +97,10 @@ func GetAlbumInterestHandler(store db.ListenStore) http.HandlerFunc {
 			return
 		}
 
-		buckets, err := strconv.Atoi(r.URL.Query().Get("buckets"))
+		buckets, err := parseBuckets(r)
 		if err != nil {
-			l.Debug().Msg("GetAlbumInterestHandler: Buckets is not an integer")
-			utils.WriteError(w, "parameter 'buckets' must be an integer", http.StatusBadRequest)
+			l.Debug().Msgf("GetAlbumInterestHandler: %v", err)
+			utils.WriteError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
