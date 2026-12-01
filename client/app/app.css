@@ -214,14 +214,19 @@ button.large-button[disabled]:hover {
 }
 
 button.period-selector {
+  color: var(--color-fg-tertiary);
+  text-decoration: underline 2px transparent;
+  text-underline-offset: 6px;
+  transition: color 120ms, text-decoration-color 120ms;
+}
+button.period-selector:hover {
   color: var(--color-fg-secondary);
 }
 button.period-selector:disabled,
 button.period-selector[disabled]:hover {
   color: var(--color-fg);
-}
-button.period-selector:hover {
-  color: var(--color-fg);
+  text-decoration-color: var(--color-primary);
+  cursor: default;
 }
 
 button.default {

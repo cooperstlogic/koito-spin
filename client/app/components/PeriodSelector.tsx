@@ -53,6 +53,7 @@ export default function PeriodSelector({
             } ${i !== periods.length - 1 ? "pr-8" : ""}`}
             onClick={() => setPeriod(p)}
             disabled={p === current}
+            aria-pressed={p === current}
           >
             {periodDisplay(p)}
           </button>
