@@ -512,8 +512,7 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 	}
 	defer rows.Close()
 
-	// Pre-allocate slice
-	tracks := make([]db.RankedItem[*models.Track], 0, opts.Limit)
+	tracks := []db.RankedItem[*models.Track]{}
 	var totalCount int64
 
 	// Single iteration loop

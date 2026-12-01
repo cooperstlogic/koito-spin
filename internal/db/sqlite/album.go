@@ -464,8 +464,7 @@ func (s *Sqlite) GetTopAlbumsPaginated(ctx context.Context, opts db.GetItemsOpts
 	}
 	defer rows.Close()
 
-	// Pre-allocate slice
-	albums := make([]db.RankedItem[*models.Album], 0, opts.Limit)
+	albums := []db.RankedItem[*models.Album]{}
 	var totalCount int64
 
 	for rows.Next() {
