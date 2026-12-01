@@ -5,14 +5,17 @@
 
 ## Why fork
 
-Koito is a very good scrobbler and listening-stats site, but upstream has been quiet: no commits since 2026-07-23, and pull requests waiting without review. spin needed a few changes Koito doesn't support: its own name and icons, a home page that keeps now playing current, and a full-screen now playing page. Working around those from outside (rewriting Koito's pages through a proxy) would have kept getting more complicated, so this fork makes the changes in the code instead.
+Koito is a very good scrobbler and listening-stats site, but upstream has been quiet: one commit (a theme fix on 2026-11-29) since 2026-07-23, no release since v0.3.2, and pull requests waiting without review. spin needed a few changes Koito doesn't support: its own name and icons, a home page that keeps now playing current, and a full-screen now playing page. Working around those from outside (rewriting Koito's pages through a proxy) would have kept getting more complicated, so this fork makes the changes in the code instead.
 
 ## What's different from Koito v0.3.2
 
 - **Rebrandable at build time.** `SITE_TITLE`, `SOURCE_URL` and `BRANDING` build args set the name in titles and the web app manifest, the footer and About credit ("*name* · a fork of Koito"), the source links, and the icons. With none set, the build is plain Koito, byte for byte. See [`branding/README.md`](branding/README.md).
 - **Now playing stays current.** The home page polls now playing every 15 s and recent listens every 30 s (paused while the tab is hidden), instead of only on page load.
 - **`/now` page.** A full-screen now playing view for a phone or a spare screen: cover art with a record that spins while something plays, "last played" when idle, and a screen wake lock. It's linked from the sidebar and from the now playing row.
+- **Track lengths for Last.fm imports.** Last.fm labels a MusicBrainz release track ID as the recording ID, so those lookups failed and every play counted as 0 minutes listened. Koito now falls back to finding the recording by release track ID, and the startup length backfill retries when MusicBrainz is busy (503).
+- **Clearer period selector.** The selected period (day, week, month, year or all time) is underlined in the primary color and the others are dimmed, and screen readers hear which one is selected.
 - **Smaller fixes.** The update check compares against the base version, so a fork build like `v0.3.2-spin.3` isn't flagged as older than upstream's `v0.3.2`; sidebar labels no longer wrap.
+- **Security and dependency updates.** Go modules with reachable known vulnerabilities are updated, CodeQL alerts are fixed (bounded request numbers, `Secure` cookie, workflow permissions), client dependencies are bumped, and Dependabot watches for new ones.
 - **spin's branding** lives in [`branding/spin/`](branding/spin/) and is only used when built with `BRANDING=spin`.
 
 **What hasn't changed:** the database schema, the API, importing, relaying and configuration. Data from this fork works with upstream Koito v0.3.2 and the other way round, so you can switch in either direction.
@@ -21,7 +24,7 @@ Koito is a very good scrobbler and listening-stats site, but upstream has been q
 
 - **Staying close to upstream.** `main` tracks upstream Koito; this fork's work is on `spin`, the default branch. If upstream becomes active again, its changes get merged in.
 - **Offering changes upstream.** The changes are small, separate commits so the generic ones (the title setting, polling, the update check) can be offered back to Koito.
-- **Dependency updates.** The dependencies inherited from v0.3.2 have known vulnerabilities; updating them is next.
+- **Keeping dependencies current.** Dependabot opens updates; they go through the same PR checks as everything else.
 - **No database changes.** That rule keeps the fork interchangeable with upstream.
 
 ## Using it
