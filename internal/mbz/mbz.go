@@ -4,6 +4,7 @@ package mbz
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,6 +35,29 @@ type MusicBrainzCaller interface {
 	Shutdown()
 }
 
+// StatusError is returned when MusicBrainz answers with a non-2xx status.
+type StatusError struct {
+	Code   int
+	Status string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("received non-ok status from MusicBrainz: %s", e.Status)
+}
+
+// IsNotFound reports whether err is a MusicBrainz 404.
+func IsNotFound(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == http.StatusNotFound
+}
+
+// IsUnavailable reports whether err is a MusicBrainz 503, which it sends when
+// overloaded or when a client goes too fast. Worth retrying after a pause.
+func IsUnavailable(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == http.StatusServiceUnavailable
+}
+
 func NewMusicBrainzClient() *MusicBrainzClient {
 	ret := new(MusicBrainzClient)
 	ret.url = cfg.MusicBrainzUrl()
@@ -56,7 +80,11 @@ func (c *MusicBrainzClient) getEntity(ctx context.Context, fmtStr string, id uui
 	}
 	l.Debug().Msg("Adding MusicBrainz request to queue")
 	body, err := c.queue(ctx, req)
-	if err != nil {
+	if IsNotFound(err) {
+		// Not always a failure: GetTrack falls back to a release track ID search.
+		l.Debug().Err(err).Str("url", url).Msg("MusicBrainz entity not found")
+		return fmt.Errorf("getEntity: %w", err)
+	} else if err != nil {
 		l.Err(err).Msg("MusicBrainz request failed")
 		return fmt.Errorf("getEntity: %w", err)
 	}
@@ -82,8 +110,9 @@ func (c *MusicBrainzClient) queue(ctx context.Context, req *http.Request) ([]byt
 			done <- queue.RequestResult{Err: err}
 			return
 		} else if resp.StatusCode >= 300 || resp.StatusCode < 200 {
-			err = fmt.Errorf("received non-ok status from MusicBrainz: %s", resp.Status)
-			done <- queue.RequestResult{Body: nil, Err: err}
+			resp.Body.Close()
+			done <- queue.RequestResult{Err: &StatusError{Code: resp.StatusCode, Status: resp.Status}}
+			return
 		}
 		defer resp.Body.Close()
 

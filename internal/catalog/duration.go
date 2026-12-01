@@ -3,12 +3,33 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/logger"
 	"github.com/gabehf/koito/internal/mbz"
 	"github.com/google/uuid"
 )
+
+// Pauses between retries when MusicBrainz answers 503. The backfill runs in the
+// background, so it can afford to wait; live scrobbles do not retry.
+var backfillRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
+
+func getTrackWithRetry(ctx context.Context, mbzCaller mbz.MusicBrainzCaller, id uuid.UUID) (*mbz.MusicBrainzTrack, error) {
+	track, err := mbzCaller.GetTrack(ctx, id)
+	for _, delay := range backfillRetryDelays {
+		if !mbz.IsUnavailable(err) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		track, err = mbzCaller.GetTrack(ctx, id)
+	}
+	return track, err
+}
 
 func BackfillTrackDurationsFromMusicBrainz(
 	ctx context.Context,
@@ -49,7 +70,7 @@ func BackfillTrackDurationsFromMusicBrainz(
 				Str("mbz_id", track.MbzID.String()).
 				Msg("BackfillTrackDurationsFromMusicBrainz: Backfilling duration from MusicBrainz")
 
-			mbzTrack, err := mbzCaller.GetTrack(ctx, *track.MbzID)
+			mbzTrack, err := getTrackWithRetry(ctx, mbzCaller, *track.MbzID)
 			if err != nil {
 				l.Err(err).
 					Str("title", track.Title).
