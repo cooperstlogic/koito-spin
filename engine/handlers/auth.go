@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gabehf/koito/engine/middleware"
@@ -66,7 +67,7 @@ func LoginHandler(store db.UserStore) http.HandlerFunc {
 			Expires:  expiresAt,
 			Path:     "/",
 			HttpOnly: true,
-			Secure:   false,
+			Secure:   isHTTPS(r),
 		})
 
 		l.Debug().Msgf("LoginHandler: User %d authenticated", user.ID)
@@ -96,6 +97,7 @@ func LogoutHandler(store db.UserStore) http.HandlerFunc {
 			Value:    "",
 			Path:     "/",
 			HttpOnly: true,
+			Secure:   isHTTPS(r),
 			MaxAge:   -1,
 		})
 
@@ -170,4 +172,14 @@ func UpdateUserHandler(store db.UserStore) http.HandlerFunc {
 		l.Debug().Msgf("UpdateUserHandler: User %d updated", user.ID)
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// isHTTPS reports whether the client reached Koito over HTTPS, either directly or
+// through a reverse proxy that sets X-Forwarded-Proto. The session cookie is marked
+// Secure only then, so logging in over plain HTTP (e.g. http://127.0.0.1) still works.
+func isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }

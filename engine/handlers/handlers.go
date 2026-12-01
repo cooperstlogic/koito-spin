@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,14 +17,40 @@ import (
 const defaultLimitSize = 100
 const maximumLimit = 500
 
+// maximumPage keeps (page-1)*limit, the SQL offset, well inside int32 for any allowed limit.
+const maximumPage = 1_000_000
+
+// atoi32 is strconv.Atoi limited to the int32 range, for query parameters that end up
+// in int32 fields (database IDs, years, months). Out-of-range input is an error.
+func atoi32(s string) (int, error) {
+	i, err := strconv.ParseInt(s, 10, 32)
+	if err != nil {
+		return 0, err
+	}
+	return int(i), nil
+}
+
+// maximumInterestBuckets caps the "buckets" parameter of the interest endpoints,
+// which sizes the response. The web UI asks for 16.
+const maximumInterestBuckets = 500
+
+// parseBuckets reads the "buckets" query parameter of the interest endpoints.
+func parseBuckets(r *http.Request) (int, error) {
+	buckets, err := atoi32(r.URL.Query().Get("buckets"))
+	if err != nil || buckets < 1 || buckets > maximumInterestBuckets {
+		return 0, fmt.Errorf("parameter 'buckets' must be an integer from 1 to %d", maximumInterestBuckets)
+	}
+	return buckets, nil
+}
+
 func OptsFromRequest(r *http.Request) db.GetItemsOpts {
 	l := logger.FromContext(r.Context())
 
 	l.Debug().Msg("OptsFromRequest: Parsing query parameters")
 
 	limitStr := r.URL.Query().Get("limit")
-	limit, err := strconv.Atoi(limitStr)
-	if err != nil {
+	limit, err := atoi32(limitStr)
+	if err != nil || limit < 1 {
 		l.Debug().Msgf("OptsFromRequest: Query parameter 'limit' not specified, using default %d", defaultLimitSize)
 		limit = defaultLimitSize
 	}
@@ -33,18 +60,22 @@ func OptsFromRequest(r *http.Request) db.GetItemsOpts {
 	}
 
 	pageStr := r.URL.Query().Get("page")
-	page, _ := strconv.Atoi(pageStr)
+	page, _ := atoi32(pageStr)
 	if page < 1 {
 		l.Debug().Msg("OptsFromRequest: Page parameter is less than 1, defaulting to 1")
 		page = 1
 	}
+	if page > maximumPage {
+		l.Debug().Msgf("OptsFromRequest: Page exceeds maximum %d, using %d", maximumPage, maximumPage)
+		page = maximumPage
+	}
 
 	artistIdStr := r.URL.Query().Get("artist_id")
-	artistId, _ := strconv.Atoi(artistIdStr)
+	artistId, _ := atoi32(artistIdStr)
 	albumIdStr := r.URL.Query().Get("album_id")
-	albumId, _ := strconv.Atoi(albumIdStr)
+	albumId, _ := atoi32(albumIdStr)
 	trackIdStr := r.URL.Query().Get("track_id")
-	trackId, _ := strconv.Atoi(trackIdStr)
+	trackId, _ := atoi32(trackIdStr)
 
 	tf := TimeframeFromRequest(r)
 
@@ -83,7 +114,7 @@ func TimeframeFromRequest(r *http.Request) db.Timeframe {
 		if v == "" {
 			return 0
 		}
-		i, _ := strconv.Atoi(v)
+		i, _ := atoi32(v)
 		return i
 	}
 

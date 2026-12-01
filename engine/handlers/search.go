@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gabehf/koito/internal/db"
@@ -37,7 +36,7 @@ func SearchHandler(store searchStore) http.HandlerFunc {
 
 		if strings.HasPrefix(q, "id:") {
 			idStr := strings.TrimPrefix(q, "id:")
-			id, _ := strconv.Atoi(idStr)
+			id, _ := atoi32(idStr)
 
 			artist, err := store.GetArtist(ctx, db.GetArtistOpts{ID: int32(id)})
 			if err != nil {

@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +18,7 @@ func GetListenActivityHandler(store db.ListenStore) func(w http.ResponseWriter, 
 		l.Debug().Msg("GetListenActivityHandler: Received request to retrieve listen activity")
 
 		rangeStr := r.URL.Query().Get("range")
-		_range, err := strconv.Atoi(rangeStr)
+		_range, err := atoi32(rangeStr)
 		if err != nil && rangeStr != "" {
 			l.Debug().AnErr("error", err).Msg("GetListenActivityHandler: Invalid range parameter")
 			utils.WriteError(w, "invalid range parameter", http.StatusBadRequest)
@@ -27,7 +26,7 @@ func GetListenActivityHandler(store db.ListenStore) func(w http.ResponseWriter, 
 		}
 
 		monthStr := r.URL.Query().Get("month")
-		month, err := strconv.Atoi(monthStr)
+		month, err := atoi32(monthStr)
 		if err != nil && monthStr != "" {
 			l.Debug().AnErr("error", err).Msg("GetListenActivityHandler: Invalid month parameter")
 			utils.WriteError(w, "invalid month parameter", http.StatusBadRequest)
@@ -35,7 +34,7 @@ func GetListenActivityHandler(store db.ListenStore) func(w http.ResponseWriter, 
 		}
 
 		yearStr := r.URL.Query().Get("year")
-		year, err := strconv.Atoi(yearStr)
+		year, err := atoi32(yearStr)
 		if err != nil && yearStr != "" {
 			l.Debug().AnErr("error", err).Msg("GetListenActivityHandler: Invalid year parameter")
 			utils.WriteError(w, "invalid year parameter", http.StatusBadRequest)
@@ -43,7 +42,7 @@ func GetListenActivityHandler(store db.ListenStore) func(w http.ResponseWriter, 
 		}
 
 		artistIdStr := r.URL.Query().Get("artist_id")
-		artistId, err := strconv.Atoi(artistIdStr)
+		artistId, err := atoi32(artistIdStr)
 		if err != nil && artistIdStr != "" {
 			l.Debug().AnErr("error", err).Msg("GetListenActivityHandler: Invalid artist ID parameter")
 			utils.WriteError(w, "invalid artist ID parameter", http.StatusBadRequest)
@@ -51,7 +50,7 @@ func GetListenActivityHandler(store db.ListenStore) func(w http.ResponseWriter, 
 		}
 
 		albumIdStr := r.URL.Query().Get("album_id")
-		albumId, err := strconv.Atoi(albumIdStr)
+		albumId, err := atoi32(albumIdStr)
 		if err != nil && albumIdStr != "" {
 			l.Debug().AnErr("error", err).Msg("GetListenActivityHandler: Invalid album ID parameter")
 			utils.WriteError(w, "invalid album ID parameter", http.StatusBadRequest)
@@ -59,7 +58,7 @@ func GetListenActivityHandler(store db.ListenStore) func(w http.ResponseWriter, 
 		}
 
 		trackIdStr := r.URL.Query().Get("track_id")
-		trackId, err := strconv.Atoi(trackIdStr)
+		trackId, err := atoi32(trackIdStr)
 		if err != nil && trackIdStr != "" {
 			l.Debug().AnErr("error", err).Msg("GetListenActivityHandler: Invalid track ID parameter")
 			utils.WriteError(w, "invalid track ID parameter", http.StatusBadRequest)
