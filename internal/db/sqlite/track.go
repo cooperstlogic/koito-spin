@@ -421,6 +421,46 @@ func (s *Sqlite) GetTracksWithNoDurationButHaveMbzID(ctx context.Context, from i
 	return tracks, rows.Err()
 }
 
+func (s *Sqlite) GetTracksWithNoDuration(ctx context.Context, from int32, withMbzID bool) ([]*models.Track, error) {
+	mbzCond := "t.musicbrainz_id IS NULL"
+	if withMbzID {
+		mbzCond = "t.musicbrainz_id IS NOT NULL"
+	}
+	// char(31) (unit separator) can't appear in a name, so it safely joins them.
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, t.musicbrainz_id, t.release_id, t.title,
+			COALESCE((SELECT GROUP_CONCAT(name, char(31)) FROM (
+				SELECT a.name FROM artist_tracks art
+				JOIN artists_with_name a ON a.id = art.artist_id
+				WHERE art.track_id = t.id
+				ORDER BY art.is_primary DESC, a.id)), '')
+		FROM tracks_with_title t
+		WHERE t.duration = 0 AND `+mbzCond+` AND t.id > ?
+		ORDER BY t.id ASC LIMIT 50`,
+		from)
+	if err != nil {
+		return nil, fmt.Errorf("GetTracksWithNoDuration: %w", err)
+	}
+	defer rows.Close()
+	var tracks []*models.Track
+	for rows.Next() {
+		var t models.Track
+		var mbzID sql.NullString
+		var artists string
+		if err := rows.Scan(&t.ID, &mbzID, &t.AlbumID, &t.Title, &artists); err != nil {
+			return nil, fmt.Errorf("GetTracksWithNoDuration: %w", err)
+		}
+		t.MbzID = parseNullableUUID(mbzID)
+		if artists != "" {
+			for _, name := range strings.Split(artists, "\x1f") {
+				t.Artists = append(t.Artists, models.SimpleArtist{Name: name})
+			}
+		}
+		tracks = append(tracks, &t)
+	}
+	return tracks, rows.Err()
+}
+
 func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts) (*db.PaginatedResponse[db.RankedItem[*models.Track]], error) {
 	if opts.Limit == 0 {
 		opts.Limit = defaultItemsPerPage
