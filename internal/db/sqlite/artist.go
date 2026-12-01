@@ -404,8 +404,7 @@ func (s *Sqlite) GetTopArtistsPaginated(ctx context.Context, opts db.GetItemsOpt
 	}
 	defer rows.Close()
 
-	// Pre-allocate slice to prevent dynamic resizing overhead
-	artists := make([]db.RankedItem[*models.Artist], 0, opts.Limit)
+	artists := []db.RankedItem[*models.Artist]{}
 	var totalCount int64
 
 	for rows.Next() {
