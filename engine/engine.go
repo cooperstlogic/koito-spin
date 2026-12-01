@@ -20,6 +20,7 @@ import (
 	"github.com/gabehf/koito/internal/cfg"
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/db/sqlite"
+	"github.com/gabehf/koito/internal/deezer"
 	"github.com/gabehf/koito/internal/images"
 	"github.com/gabehf/koito/internal/importer"
 	"github.com/gabehf/koito/internal/logger"
@@ -248,7 +249,19 @@ func Run(
 	l.Info().Msg("Engine: Checking image cache migration status")
 	go catalog.MigrateImageCache(logger.NewContext(l), store)
 	l.Info().Msg("Engine: Running duration backfill task")
-	go catalog.BackfillTrackDurationsFromMusicBrainz(ctx, store, mbzC)
+	var deezerC *deezer.Client
+	if !cfg.DeezerDisabled() {
+		deezerC = deezer.NewClient()
+		// Tracks with no MusicBrainz ID can only be found on Deezer, so start now.
+		go catalog.BackfillTrackDurationsFromDeezer(ctx, store, deezerC, false)
+	}
+	go func() {
+		catalog.BackfillTrackDurationsFromMusicBrainz(ctx, store, mbzC)
+		// Then try Deezer for tracks MusicBrainz couldn't give a length.
+		if deezerC != nil {
+			catalog.BackfillTrackDurationsFromDeezer(ctx, store, deezerC, true)
+		}
+	}()
 	l.Info().Msg("Engine: Attempting to fetch missing artist images")
 	go catalog.FetchMissingArtistImages(ctx, store)
 	l.Info().Msg("Engine: Attempting to fetch missing album images")
