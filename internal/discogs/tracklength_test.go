@@ -41,6 +41,9 @@ func TestParseDuration(t *testing.T) {
 	assert.Equal(t, int32(0), parseDuration(""))
 	assert.Equal(t, int32(0), parseDuration("4"))
 	assert.Equal(t, int32(0), parseDuration("a:bc"))
+	assert.Equal(t, int32(0), parseDuration("-1:30"))
+	assert.Equal(t, int32(0), parseDuration("99999999999:00"))
+	assert.Equal(t, int32(0), parseDuration("25:00:00"))
 }
 
 func TestFindTrackLengthSearchesWithAlbumFirst(t *testing.T) {

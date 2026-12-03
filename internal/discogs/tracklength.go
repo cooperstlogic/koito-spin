@@ -183,21 +183,28 @@ func creditMatches(names []string, credits []artist) bool {
 	return false
 }
 
-// parseDuration reads "m:ss" or "h:mm:ss" as seconds; anything else is 0.
+// No track runs a day; a longer duration is a typo on Discogs.
+const maxDurationSeconds = 24 * 60 * 60
+
+// parseDuration reads "m:ss" or "h:mm:ss" as seconds; anything else, or more
+// than a day, is 0.
 func parseDuration(d string) int32 {
 	parts := strings.Split(strings.TrimSpace(d), ":")
 	if len(parts) < 2 || len(parts) > 3 {
 		return 0
 	}
-	var secs int32
+	var secs int64
 	for _, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil {
 			return 0
 		}
-		secs = secs*60 + int32(n)
+		secs = secs*60 + int64(n)
 	}
-	return secs
+	if secs > maxDurationSeconds {
+		return 0
+	}
+	return int32(secs)
 }
 
 func (c *Client) release(ctx context.Context, id int) (*release, error) {
