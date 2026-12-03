@@ -39,6 +39,7 @@ const (
 	SUBSONIC_URL_ENV               = "KOITO_SUBSONIC_URL"
 	SUBSONIC_PARAMS_ENV            = "KOITO_SUBSONIC_PARAMS"
 	LASTFM_API_KEY_ENV             = "KOITO_LASTFM_API_KEY"
+	DISCOGS_TOKEN_ENV              = "KOITO_DISCOGS_TOKEN"
 	SKIP_IMPORT_ENV                = "KOITO_SKIP_IMPORT"
 	ALLOWED_HOSTS_ENV              = "KOITO_ALLOWED_HOSTS"
 	CORS_ORIGINS_ENV               = "KOITO_CORS_ALLOWED_ORIGINS"
@@ -75,6 +76,7 @@ type config struct {
 	subsonicUrl            string
 	subsonicParams         string
 	lastfmApiKey           string
+	discogsToken           string
 	subsonicEnabled        bool
 	skipImport             bool
 	fetchImageDuringImport bool
@@ -175,6 +177,7 @@ func loadConfig(getenv func(string) string, version string) (*config, error) {
 		return nil, fmt.Errorf("loadConfig: invalid configuration: both %s and %s must be set in order to use subsonic image fetching", SUBSONIC_URL_ENV, SUBSONIC_PARAMS_ENV)
 	}
 	cfg.lastfmApiKey = getenv(LASTFM_API_KEY_ENV)
+	cfg.discogsToken = getenv(DISCOGS_TOKEN_ENV)
 	cfg.skipImport = parseBool(getenv(SKIP_IMPORT_ENV))
 
 	cfg.userAgent = fmt.Sprintf("Koito %s (contact@koito.io)", version)

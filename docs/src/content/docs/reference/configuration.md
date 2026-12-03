@@ -122,6 +122,11 @@ If the environment variable is defined without **and** with the suffix at the sa
 - Required: `false`
 - Description: Your LastFM API key, which will be used for fetching images if provided. You can get an API key [here](https://www.last.fm/api/authentication),
 
+##### KOITO_DISCOGS_TOKEN
+
+- Required: `false`
+- Description: A Discogs personal access token (Discogs settings > Developers). When set, tracks that MusicBrainz and Deezer couldn't give a length are looked up in Discogs release tracklists at startup, at up to 60 requests a minute.
+
 ##### KOITO_SKIP_IMPORT
 
 - Default: `false`

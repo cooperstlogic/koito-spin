@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/db/sqlite"
 	"github.com/gabehf/koito/internal/deezer"
+	"github.com/gabehf/koito/internal/discogs"
 	"github.com/gabehf/koito/internal/images"
 	"github.com/gabehf/koito/internal/importer"
 	"github.com/gabehf/koito/internal/logger"
@@ -249,19 +251,34 @@ func Run(
 	l.Info().Msg("Engine: Checking image cache migration status")
 	go catalog.MigrateImageCache(logger.NewContext(l), store)
 	l.Info().Msg("Engine: Running duration backfill task")
+	var lengthBackfills sync.WaitGroup
 	var deezerC *deezer.Client
 	if !cfg.DeezerDisabled() {
 		deezerC = deezer.NewClient()
 		// Tracks with no MusicBrainz ID can only be found on Deezer, so start now.
-		go catalog.BackfillTrackDurationsFromDeezer(ctx, store, deezerC, false)
+		lengthBackfills.Add(1)
+		go func() {
+			defer lengthBackfills.Done()
+			catalog.BackfillTrackDurationsFromDeezer(ctx, store, deezerC, false)
+		}()
 	}
+	lengthBackfills.Add(1)
 	go func() {
+		defer lengthBackfills.Done()
 		catalog.BackfillTrackDurationsFromMusicBrainz(ctx, store, mbzC)
 		// Then try Deezer for tracks MusicBrainz couldn't give a length.
 		if deezerC != nil {
 			catalog.BackfillTrackDurationsFromDeezer(ctx, store, deezerC, true)
 		}
 	}()
+	if token := cfg.DiscogsToken(); token != "" {
+		// Discogs is the slowest source (60 requests a minute), so it only looks
+		// up what MusicBrainz and Deezer left.
+		go func() {
+			lengthBackfills.Wait()
+			catalog.BackfillTrackDurationsFromDiscogs(ctx, store, discogs.NewClient(token))
+		}()
+	}
 	l.Info().Msg("Engine: Attempting to fetch missing artist images")
 	go catalog.FetchMissingArtistImages(ctx, store)
 	l.Info().Msg("Engine: Attempting to fetch missing album images")

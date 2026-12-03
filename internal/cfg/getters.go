@@ -138,6 +138,12 @@ func LastFMApiKey() string {
 	return globalConfig.lastfmApiKey
 }
 
+func DiscogsToken() string {
+	lock.RLock()
+	defer lock.RUnlock()
+	return globalConfig.discogsToken
+}
+
 func SkipImport() bool {
 	lock.RLock()
 	defer lock.RUnlock()

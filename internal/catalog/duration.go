@@ -8,8 +8,10 @@ import (
 
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/deezer"
+	"github.com/gabehf/koito/internal/discogs"
 	"github.com/gabehf/koito/internal/logger"
 	"github.com/gabehf/koito/internal/mbz"
+	"github.com/gabehf/koito/internal/models"
 	"github.com/google/uuid"
 )
 
@@ -117,19 +119,72 @@ func BackfillTrackDurationsFromDeezer(
 	finder deezer.TrackLengthFinder,
 	withMbzID bool,
 ) error {
+	return backfillTrackDurations(ctx, store, "Deezer", withMbzID, deezer.ErrNotFound,
+		func(ctx context.Context, track *models.Track, artists []string) (int32, error) {
+			return finder.FindTrackLength(ctx, artists, track.Title)
+		})
+}
+
+// TrackAlbumStore is what the Discogs backfill reads: tracks, and their albums'
+// titles to search with.
+type TrackAlbumStore interface {
+	db.TrackStore
+	db.AlbumStore
+}
+
+// BackfillTrackDurationsFromDiscogs fills lengths for tracks that still have
+// none, with or without a MusicBrainz ID, from Discogs release tracklists. Run
+// it after the MusicBrainz and Deezer backfills: it is the slowest source.
+func BackfillTrackDurationsFromDiscogs(
+	ctx context.Context,
+	store TrackAlbumStore,
+	finder discogs.TrackLengthFinder,
+) error {
+	albums := map[int32]string{}
+	find := func(ctx context.Context, track *models.Track, artists []string) (int32, error) {
+		album, ok := albums[track.AlbumID]
+		if !ok && track.AlbumID != 0 {
+			if a, err := store.GetAlbum(ctx, db.GetAlbumOpts{ID: track.AlbumID}); err == nil {
+				album = a.Title
+			}
+			albums[track.AlbumID] = album
+		}
+		return finder.FindTrackLength(ctx, artists, track.Title, album)
+	}
+	for _, withMbzID := range []bool{false, true} {
+		if err := backfillTrackDurations(ctx, store, "Discogs", withMbzID, discogs.ErrNotFound, find); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type lengthLookup func(ctx context.Context, track *models.Track, artists []string) (int32, error)
+
+// backfillTrackDurations pages through tracks with no length and saves what
+// find returns. notFound is the error find returns when it has no match.
+func backfillTrackDurations(
+	ctx context.Context,
+	store db.TrackStore,
+	source string,
+	withMbzID bool,
+	notFound error,
+	find lengthLookup,
+) error {
+	name := "BackfillTrackDurationsFrom" + source
 	l := logger.FromContext(ctx).With().Bool("with_mbz_id", withMbzID).Logger()
-	l.Info().Msg("BackfillTrackDurationsFromDeezer: Starting backfill of track durations from Deezer")
+	l.Info().Msgf("%s: Starting backfill of track durations from %s", name, source)
 
 	var from int32
 	var found, missed int
 	for {
 		tracks, err := store.GetTracksWithNoDuration(ctx, from, withMbzID)
 		if err != nil {
-			return fmt.Errorf("BackfillTrackDurationsFromDeezer: %w", err)
+			return fmt.Errorf("%s: %w", name, err)
 		}
 		if len(tracks) == 0 {
 			l.Info().Int("found", found).Int("not_found", missed).
-				Msg("BackfillTrackDurationsFromDeezer: Backfill complete")
+				Msgf("%s: Backfill complete", name)
 			return nil
 		}
 
@@ -140,11 +195,11 @@ func BackfillTrackDurationsFromDeezer(
 				names = append(names, a.Name)
 			}
 
-			seconds, err := finder.FindTrackLength(ctx, names, track.Title)
-			if errors.Is(err, deezer.ErrNotFound) {
+			seconds, err := find(ctx, track, names)
+			if errors.Is(err, notFound) {
 				missed++
 				l.Debug().Str("title", track.Title).Strs("artists", names).
-					Msg("BackfillTrackDurationsFromDeezer: No match on Deezer")
+					Msgf("%s: No match on %s", name, source)
 				continue
 			} else if err != nil {
 				if ctx.Err() != nil {
@@ -152,19 +207,19 @@ func BackfillTrackDurationsFromDeezer(
 				}
 				missed++
 				l.Err(err).Str("title", track.Title).
-					Msg("BackfillTrackDurationsFromDeezer: Deezer lookup failed")
+					Msgf("%s: %s lookup failed", name, source)
 				continue
 			}
 
 			err = store.UpdateTrack(ctx, db.UpdateTrackOpts{ID: track.ID, Duration: seconds})
 			if err != nil {
 				l.Err(err).Str("title", track.Title).
-					Msg("BackfillTrackDurationsFromDeezer: Failed to update track duration")
+					Msgf("%s: Failed to update track duration", name)
 				continue
 			}
 			found++
 			l.Debug().Str("title", track.Title).Int32("duration_seconds", seconds).
-				Msg("BackfillTrackDurationsFromDeezer: Track duration backfilled")
+				Msgf("%s: Track duration backfilled", name)
 		}
 	}
 }
