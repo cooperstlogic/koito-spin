@@ -12,15 +12,16 @@ Koito is a very good scrobbler and listening-stats site, but upstream has been q
 - **Rebrandable at build time.** `SITE_TITLE`, `SOURCE_URL` and `BRANDING` build args set the name in titles and the web app manifest, the footer and About credit ("*name* · a fork of Koito"), the source links, and the icons. With none set, the build is plain Koito, byte for byte. See [`branding/README.md`](branding/README.md).
 - **Now playing stays current.** The home page polls now playing every 15 s and recent listens every 30 s (paused while the tab is hidden), instead of only on page load.
 - **`/now` page.** A full-screen now playing view for a phone or a spare screen: cover art with a record that spins while something plays, "last played" when idle, and a screen wake lock. It's linked from the sidebar and from the now playing row.
-- **Track lengths for imports.** Imports without track lengths (Last.fm, Maloja) left plays counting as 0 minutes listened. Two fixes:
+- **Track lengths for imports.** Imports without track lengths (Last.fm, Maloja) left plays counting as 0 minutes listened. Three fixes, each filling what the one before left:
   - Last.fm labels a MusicBrainz release track ID as the recording ID, so those lookups failed. Koito now falls back to finding the recording by release track ID, and the startup length backfill retries when MusicBrainz is busy (503).
   - Tracks with no MusicBrainz ID, or that MusicBrainz can't give a length, are looked up on Deezer by artist and title at startup. A length is only saved when both match after normalizing (case, accents, "&", remaster and year notes); about 80% of a sample of 60 such tracks matched. Set `KOITO_DISABLE_DEEZER` to turn it off along with Deezer images.
+  - With a Discogs token in `KOITO_DISCOGS_TOKEN`, tracks still without a length are looked up in Discogs release tracklists, searching with the album title first so the length comes from that album. The same artist and title matching applies. On spin's data it found 344 of the 911 tracks Deezer missed. Discogs allows 60 requests a minute, so the first run over a big import takes about an hour.
 - **Clearer period selector.** The selected period (day, week, month, year or all time) is underlined in the primary color and the others are dimmed, and screen readers hear which one is selected.
 - **Smaller fixes.** The update check compares against the base version, so a fork build like `v0.3.2-spin.3` isn't flagged as older than upstream's `v0.3.2`; sidebar labels no longer wrap.
 - **Security and dependency updates.** Go modules with reachable known vulnerabilities are updated, CodeQL alerts are fixed (bounded request numbers, `Secure` cookie, workflow permissions), client dependencies are bumped, and Dependabot watches for new ones.
 - **spin's branding** lives in [`branding/spin/`](branding/spin/) and is only used when built with `BRANDING=spin`.
 
-**What hasn't changed:** the database schema, the API, importing, relaying and configuration (no new settings). Data from this fork works with upstream Koito v0.3.2 and the other way round, so you can switch in either direction.
+**What hasn't changed:** the database schema, the API, importing, relaying and configuration (one new, optional setting: `KOITO_DISCOGS_TOKEN`). Data from this fork works with upstream Koito v0.3.2 and the other way round, so you can switch in either direction.
 
 ## What's changing
 

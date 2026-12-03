@@ -8,6 +8,7 @@ import (
 
 	"github.com/gabehf/koito/internal/catalog"
 	"github.com/gabehf/koito/internal/deezer"
+	"github.com/gabehf/koito/internal/discogs"
 	"github.com/gabehf/koito/internal/mbz"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -127,4 +128,42 @@ func TestBackfillDurationFromDeezer(t *testing.T) {
 	count, err = store.Count(`SELECT COUNT(*) FROM tracks_with_title WHERE title = $1 AND duration = 190`, "Has An ID")
 	require.NoError(t, err)
 	assert.Equal(t, 1, count, "track with MBID was not filled")
+}
+
+type fakeDiscogsFinder struct {
+	lengths map[string]int32 // key: artists + "|" + title + "|" + album
+	asked   []string
+}
+
+func (f *fakeDiscogsFinder) FindTrackLength(ctx context.Context, artists []string, title, album string) (int32, error) {
+	key := strings.Join(artists, ",") + "|" + title + "|" + album
+	f.asked = append(f.asked, key)
+	if secs, ok := f.lengths[key]; ok {
+		return secs, nil
+	}
+	return 0, discogs.ErrNotFound
+}
+
+func TestBackfillDurationFromDiscogs(t *testing.T) {
+	store := newTestDB()
+	setupTestDataSansMbzIDs(store, t)
+	require.NoError(t, store.Exec(`INSERT INTO tracks (release_id, musicbrainz_id) VALUES (1, '00000000-0000-0000-0000-000000009999')`))
+	require.NoError(t, store.Exec(`INSERT INTO track_aliases (track_id, alias, source, is_primary) VALUES (2, 'Has An ID', 'Testing', true)`))
+	require.NoError(t, store.Exec(`INSERT INTO artist_tracks (artist_id, track_id) VALUES (1, 2)`))
+
+	finder := &fakeDiscogsFinder{lengths: map[string]int32{
+		"ATARASHII GAKKO!|Tokyo Calling|AG! Calling": 214,
+		"ATARASHII GAKKO!|Has An ID|AG! Calling":     190,
+	}}
+
+	err := catalog.BackfillTrackDurationsFromDiscogs(context.Background(), store, finder)
+	require.NoError(t, err)
+	// Tracks without a MusicBrainz ID first, then those with one, each with its album.
+	assert.Equal(t, []string{
+		"ATARASHII GAKKO!|Tokyo Calling|AG! Calling",
+		"ATARASHII GAKKO!|Has An ID|AG! Calling",
+	}, finder.asked)
+	count, err := store.Count(`SELECT COUNT(*) FROM tracks WHERE duration > 0`)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
 }
