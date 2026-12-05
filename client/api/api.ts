@@ -281,6 +281,20 @@ function deleteListen(listen: Listen): Promise<Response> {
 }
 function getExport() {}
 
+function loveTrack(id: number): Promise<Response> {
+  return fetch(`/apis/web/v1/track/${id}/love`, { method: "PUT" });
+}
+
+function unloveTrack(id: number): Promise<Response> {
+  return fetch(`/apis/web/v1/track/${id}/love`, { method: "DELETE" });
+}
+
+function getLovedTracks(page: number): Promise<PaginatedResponse<LovedTrack>> {
+  return apiFetch<PaginatedResponse<LovedTrack>>(`/apis/web/v1/loved`, {
+    page,
+  });
+}
+
 async function getRewindStats(args: timeframe): Promise<RewindStats> {
   const r = await fetch(
     `/apis/web/v1/summary?week=${args.week}&month=${args.month}&year=${args.year}&from=${args.from}&to=${args.to}`,
@@ -315,6 +329,9 @@ export {
   getExport,
   submitListen,
   getRewindStats,
+  loveTrack,
+  unloveTrack,
+  getLovedTracks,
 };
 type ImageList = {
   xs: string;
@@ -334,6 +351,7 @@ type Track = {
   time_listened: number;
   first_listen: number;
   all_time_rank: number;
+  loved_at: number; // unix seconds, 0 if not loved
 };
 type SimpleTrack = {
   id: number;
@@ -437,6 +455,11 @@ type ApiError = {
 type Config = {
   default_theme: string;
 };
+type LovedTrack = {
+  track: SimpleTrack;
+  loved_at: number; // unix seconds
+  listen_count: number;
+};
 type NowPlaying = {
   currently_playing: boolean;
   track: Track;
@@ -460,6 +483,7 @@ type RewindStats = {
 
 export type {
   getItemsArgs,
+  LovedTrack,
   getActivityArgs,
   getInterestArgs,
   Track,

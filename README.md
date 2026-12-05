@@ -16,12 +16,16 @@ Koito is a very good scrobbler and listening-stats site, but upstream has been q
   - Last.fm labels a MusicBrainz release track ID as the recording ID, so those lookups failed. Koito now falls back to finding the recording by release track ID, and the startup length backfill retries when MusicBrainz is busy (503).
   - Tracks with no MusicBrainz ID, or that MusicBrainz can't give a length, are looked up on Deezer by artist and title at startup. A length is only saved when both match after normalizing (case, accents, "&", remaster and year notes); about 80% of a sample of 60 such tracks matched. Set `KOITO_DISABLE_DEEZER` to turn it off along with Deezer images.
   - With a Discogs token in `KOITO_DISCOGS_TOKEN`, tracks still without a length are looked up in Discogs release tracklists, searching with the album title first so the length comes from that album. The same artist and title matching applies. On spin's data it found 344 of the 911 tracks Deezer missed. Discogs allows 60 requests a minute, so the first run over a big import takes about an hour.
+- **Loved tracks.** A heart on each track page shows whether it's loved; logged in, clicking it loves or unloves the track. A Loved page (`/loved`, linked from the sidebar) lists them, most recently loved first. A love belongs to one track, and merging tracks keeps it. The API has `GET /apis/web/v1/loved` and `PUT`/`DELETE /apis/web/v1/track/{id}/love`, and each track's `loved_at` (0 when not loved).
+- **Last.fm loved tracks import.** A lastfm.ghan.nl `lovedtracks` JSON export in the import folder loves the matching tracks, with their Last.fm love times. A love matches by recording MBID or by artist and title (ignoring case); when several tracks match, such as the album and compilation versions, it goes to the most played one. Loves only attach to tracks that already have listens, so import the history first (in the same batch is fine: loved tracks files go last). Tracks with no match are logged and skipped.
 - **Clearer period selector.** The selected period (day, week, month, year or all time) is underlined in the primary color and the others are dimmed, and screen readers hear which one is selected.
 - **Smaller fixes.** The update check compares against the base version, so a fork build like `v0.3.2-spin.3` isn't flagged as older than upstream's `v0.3.2`; sidebar labels no longer wrap.
 - **Security and dependency updates.** Go modules with reachable known vulnerabilities are updated, CodeQL alerts are fixed (bounded request numbers, `Secure` cookie, workflow permissions), client dependencies are bumped, and Dependabot watches for new ones.
 - **spin's branding** lives in [`branding/spin/`](branding/spin/) and is only used when built with `BRANDING=spin`.
 
-**What hasn't changed so far:** the database schema, the API, importing, relaying and configuration (one new, optional setting: `KOITO_DISCOGS_TOKEN`). Until this fork adds its first migration, its data still works with upstream Koito v0.3.2 and the other way round. After that, switching back to upstream won't be supported.
+**Database:** one fork migration so far, `100_loved_tracks` (a `loved_tracks` table). Data from this fork no longer goes back into upstream Koito v0.3.2 as is; going back means running that migration's Down first, which drops the loves.
+
+**What hasn't changed:** relaying and configuration (one new, optional setting: `KOITO_DISCOGS_TOKEN`). The API and the importers only gained additions.
 
 ## What's changing
 

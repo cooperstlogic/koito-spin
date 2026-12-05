@@ -1128,3 +1128,67 @@ func TestNowPlaying(t *testing.T) {
 	require.True(t, result.CurrentlyPlaying)
 	require.Equal(t, "花の塔", result.Track.Title)
 }
+
+func TestLovedTracks(t *testing.T) {
+	truncateTestData(t)
+	t.Run("Submit Listens", doSubmitListens)
+
+	getLoved := func() db.PaginatedResponse[models.LovedTrack] {
+		resp, err := http.DefaultClient.Get(host() + "/apis/web/v1/loved")
+		require.NoError(t, err)
+		require.Equal(t, 200, resp.StatusCode)
+		var loved db.PaginatedResponse[models.LovedTrack]
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&loved))
+		return loved
+	}
+	getTrack := func(id int) models.Track {
+		resp, err := http.DefaultClient.Get(host() + "/apis/web/v1/track/" + strconv.Itoa(id))
+		require.NoError(t, err)
+		require.Equal(t, 200, resp.StatusCode)
+		var track models.Track
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&track))
+		return track
+	}
+
+	// Loving needs a login.
+	req, err := http.NewRequest("PUT", host()+"/apis/web/v1/track/1/love", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	assert.Equal(t, 401, resp.StatusCode)
+
+	assert.Empty(t, getLoved().Items)
+	assert.Zero(t, getTrack(1).LovedAt)
+
+	resp, err = makeAuthRequest(t, session, "PUT", "/apis/web/v1/track/1/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	resp, err = makeAuthRequest(t, session, "PUT", "/apis/web/v1/track/999999/love", nil)
+	require.NoError(t, err)
+	assert.Equal(t, 404, resp.StatusCode)
+
+	lovedAt := getTrack(1).LovedAt
+	assert.InDelta(t, time.Now().Unix(), lovedAt, 60)
+	loved := getLoved()
+	require.Len(t, loved.Items, 1)
+	assert.EqualValues(t, 1, loved.Items[0].Track.ID)
+	assert.NotEmpty(t, loved.Items[0].Track.Artists)
+	assert.Positive(t, loved.Items[0].ListenCount)
+
+	// Merging moves the love to the surviving track.
+	resp, err = makeAuthRequest(t, session, "POST", "/apis/web/v1/track/2/merge", strings.NewReader(`{"merge_from_id":1}`))
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	assert.Equal(t, lovedAt, getTrack(2).LovedAt)
+	loved = getLoved()
+	require.Len(t, loved.Items, 1)
+	assert.EqualValues(t, 2, loved.Items[0].Track.ID)
+
+	resp, err = makeAuthRequest(t, session, "DELETE", "/apis/web/v1/track/2/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	assert.Zero(t, getTrack(2).LovedAt)
+	assert.Empty(t, getLoved().Items)
+
+	truncateTestData(t)
+}

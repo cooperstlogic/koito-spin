@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -318,6 +319,19 @@ func RunImporter(l *zerolog.Logger, store db.DB, mbzc mbz.MusicBrainzCaller) {
 			l.Error().Interface("recover", r).Msg("Importer: Panic when importing files")
 		}
 	}()
+	// Loved tracks attach to tracks that already exist, so import them after
+	// any listening history in the same batch.
+	slices.SortStableFunc(files, func(a, b os.DirEntry) int {
+		aLoved, bLoved := strings.Contains(a.Name(), "lovedtracks"), strings.Contains(b.Name(), "lovedtracks")
+		switch {
+		case aLoved == bLoved:
+			return 0
+		case aLoved:
+			return 1
+		default:
+			return -1
+		}
+	})
 	for _, file := range files {
 		if file.IsDir() {
 			continue
@@ -331,6 +345,12 @@ func RunImporter(l *zerolog.Logger, store db.DB, mbzc mbz.MusicBrainzCaller) {
 		} else if strings.Contains(file.Name(), "maloja") {
 			l.Info().Msgf("Importer: Import file %s detecting as being Maloja export", file.Name())
 			err := importer.ImportMalojaFile(logger.NewContext(l), store, mbzc, file.Name())
+			if err != nil {
+				l.Err(err).Msgf("Importer: Failed to import file: %s", file.Name())
+			}
+		} else if strings.Contains(file.Name(), "lovedtracks") {
+			l.Info().Msgf("Importer: Import file %s detecting as being ghan.nl LastFM loved tracks export", file.Name())
+			err := importer.ImportLastFMLovedFile(logger.NewContext(l), store, file.Name())
 			if err != nil {
 				l.Err(err).Msgf("Importer: Failed to import file: %s", file.Name())
 			}

@@ -61,6 +61,7 @@ func bindRoutes(
 			r.Get("/top/artists", handlers.GetTopArtistsHandler(db))
 
 			r.Get("/listens", handlers.GetListensHandler(db))
+			r.Get("/loved", handlers.GetLovedTracksHandler(db))
 			r.Get("/listen-activity", handlers.GetListenActivityHandler(db))
 			r.Get("/first-activity", handlers.FirstActivityHandler(db))
 			r.Get("/now-playing", handlers.NowPlayingHandler(db))
@@ -118,6 +119,8 @@ func bindRoutes(
 			r.Patch("/track/{id}", handlers.UpdateTrackHandler(db))
 			r.Patch("/track/{id}/aliases/primary", handlers.SetPrimaryTrackAliasHandler(db))
 			r.Patch("/track/{id}/artists/{artist_id}", handlers.SetPrimaryTrackArtistHandler(db))
+			r.Put("/track/{id}/love", handlers.LoveTrackHandler(db))
+			r.Delete("/track/{id}/love", handlers.UnloveTrackHandler(db))
 
 			r.Post("/listens", handlers.SubmitListenWithIDHandler(db))
 			r.Delete("/listens", handlers.DeleteListenHandler(db))
