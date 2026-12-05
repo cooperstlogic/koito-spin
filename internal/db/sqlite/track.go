@@ -92,12 +92,9 @@ func (s *Sqlite) getTrackByID(ctx context.Context, id int32) (*models.Track, err
 		) WHERE track_id = ?`, id).Scan(&rank)
 	track.AllTimeRank = rank
 
-	var lovedAt sql.NullInt64
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT MIN(loved_at) FROM loved_tracks WHERE track_id = ?`, id).Scan(&lovedAt); err != nil {
-		return nil, fmt.Errorf("getTrackByID: loved: %w", err)
+	if track.LovedAt, err = s.trackLovedAt(ctx, id); err != nil {
+		return nil, fmt.Errorf("getTrackByID: %w", err)
 	}
-	track.LovedAt = lovedAt.Int64
 
 	return &track, nil
 }
@@ -579,6 +576,10 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 		// N+1 Query (acceptable if volume is low, otherwise consider batching)
 		t.Artists, err = s.artistsForTrack(ctx, t.ID)
 		if err != nil {
+			return nil, err
+		}
+
+		if t.LovedAt, err = s.trackLovedAt(ctx, t.ID); err != nil {
 			return nil, err
 		}
 

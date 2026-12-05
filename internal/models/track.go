@@ -23,6 +23,8 @@ type SimpleTrack struct {
 	Title   string         `json:"title"`
 	Artists []SimpleArtist `json:"artists"`
 	Image   ImageList      `json:"image"`
+	// LovedAt is when the track was loved (unix seconds), or 0 if it isn't.
+	LovedAt int64 `json:"loved_at"`
 }
 
 // LovedTrack is one entry in the loved tracks list.

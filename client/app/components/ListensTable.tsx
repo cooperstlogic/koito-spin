@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { Maximize2 } from "lucide-react";
 import { timeSince } from "~/utils/utils";
 import { useAppContext } from "~/providers/AppProvider";
+import { LovedHeart } from "./LoveButton";
 
 interface ListensTableProps {
   listens: Listen[];
@@ -56,6 +57,7 @@ export default function ListensTable({
                 >
                   {npData.track.title}
                 </Link>
+                <LovedHeart lovedAt={npData.track.loved_at} />
               </div>
             </td>
             <td className={timeColClasses}>
@@ -99,6 +101,7 @@ export default function ListensTable({
                 >
                   {item.track.title}
                 </Link>
+                <LovedHeart lovedAt={item.track.loved_at} />
               </div>
             </td>
             <td
