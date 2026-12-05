@@ -55,3 +55,13 @@ type InterestBucket struct {
 	BucketEnd   time.Time `json:"bucket_end"`
 	ListenCount int64     `json:"listen_count"`
 }
+
+// LovedTrackForSync identifies a loved track to another service.
+type LovedTrackForSync struct {
+	TrackID int32
+	Title   string
+	Artists []string // primary artist first
+	MbzID   *uuid.UUID
+	Source  string // where the love came from; "" when not loved
+	Loved   bool
+}

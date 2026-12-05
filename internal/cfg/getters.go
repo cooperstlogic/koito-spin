@@ -210,3 +210,28 @@ func ForceTZ() *time.Location {
 	defer lock.RUnlock()
 	return globalConfig.forceTZ
 }
+
+// LbzFeedbackToken is a ListenBrainz user token for syncing loves; empty
+// turns the sync off.
+func LbzFeedbackToken() string {
+	lock.RLock()
+	defer lock.RUnlock()
+	return globalConfig.lbzFeedbackToken
+}
+
+// LbzFeedbackURL is the ListenBrainz API to sync loves with; empty means
+// listenbrainz.org.
+func LbzFeedbackURL() string {
+	lock.RLock()
+	defer lock.RUnlock()
+	return globalConfig.lbzFeedbackURL
+}
+
+// SpotifyCredentials returns the app credentials and refresh token for the
+// Liked Songs sync; ok is false when it isn't configured.
+func SpotifyCredentials() (clientID, secret, refreshToken string, ok bool) {
+	lock.RLock()
+	defer lock.RUnlock()
+	c := globalConfig
+	return c.spotifyClientID, c.spotifyClientSecret, c.spotifyRefreshToken, c.spotifyRefreshToken != ""
+}

@@ -26,9 +26,12 @@ import (
 	"github.com/gabehf/koito/internal/discogs"
 	"github.com/gabehf/koito/internal/images"
 	"github.com/gabehf/koito/internal/importer"
+	"github.com/gabehf/koito/internal/lbzfeedback"
 	"github.com/gabehf/koito/internal/logger"
+	"github.com/gabehf/koito/internal/loves"
 	mbz "github.com/gabehf/koito/internal/mbz"
 	"github.com/gabehf/koito/internal/models"
+	"github.com/gabehf/koito/internal/spotify"
 	"github.com/gabehf/koito/internal/utils"
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
@@ -223,7 +226,16 @@ func Run(
 	mux.Use(middleware.Logger(l))
 	mux.Use(chimiddleware.Recoverer)
 	mux.Use(chimiddleware.RealIP)
-	bindRoutes(mux, &ready, store, mbzC)
+	var lbzC loves.ListenBrainz
+	if token := cfg.LbzFeedbackToken(); token != "" {
+		lbzC = lbzfeedback.NewClient(cfg.LbzFeedbackURL(), token, cfg.UserAgent())
+	}
+	var spotC loves.LikedSongs
+	if id, secret, refresh, ok := cfg.SpotifyCredentials(); ok {
+		spotC = spotify.NewClient(id, secret, refresh)
+	}
+	lovesSvc := loves.NewService(store, lbzC, spotC)
+	bindRoutes(mux, &ready, store, mbzC, lovesSvc)
 
 	httpServer := &http.Server{
 		Addr:    cfg.ListenAddr(),
@@ -241,10 +253,15 @@ func Run(
 	l.Info().Msg("Engine: Beginning startup tasks...")
 
 	l.Debug().Msg("Engine: Checking import configuration")
+	// Closed once the startup import (if any) has finished.
+	importDone := make(chan struct{})
 	if !cfg.SkipImport() {
 		go func() {
+			defer close(importDone)
 			RunImporter(l, store, mbzC)
 		}()
+	} else {
+		close(importDone)
 	}
 
 	l.Info().Msg("Engine: Pruning orphaned images")
@@ -278,6 +295,24 @@ func Run(
 		go func() {
 			lengthBackfills.Wait()
 			catalog.BackfillTrackDurationsFromDiscogs(ctx, store, discogs.NewClient(token))
+		}()
+	}
+	if lbzC != nil || spotC != nil {
+		l.Info().Msgf("Engine: Syncing loves (ListenBrainz: %t, Spotify Liked Songs: %t)", lbzC != nil, spotC != nil)
+		go func() {
+			// Let the import finish first, so loves imported from Last.fm keep
+			// their source, then wait a minute more.
+			select {
+			case <-ctx.Done():
+				return
+			case <-importDone:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Minute):
+			}
+			lovesSvc.Run(ctx, 30*time.Minute, time.Hour)
 		}()
 	}
 	l.Info().Msg("Engine: Attempting to fetch missing artist images")

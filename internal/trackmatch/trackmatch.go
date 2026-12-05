@@ -94,12 +94,16 @@ func BaseTitle(s string) string {
 	return s
 }
 
-var stripMarks = transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+// stripMarks returns a transformer that removes accents. A chain keeps state,
+// so each call gets its own: Normalize runs on several goroutines at once.
+func stripMarks() transform.Transformer {
+	return transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+}
 
 // Normalize lowercases, folds accents, treats "&" as "and", and keeps only
 // letters and digits separated by single spaces.
 func Normalize(s string) string {
-	if folded, _, err := transform.String(stripMarks, s); err == nil {
+	if folded, _, err := transform.String(stripMarks(), s); err == nil {
 		s = folded
 	}
 	s = strings.ToLower(strings.ReplaceAll(s, "&", " and "))

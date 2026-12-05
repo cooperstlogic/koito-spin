@@ -112,17 +112,36 @@ type ImageStore interface {
 // LovedTrackStore holds loved tracks. A love belongs to one track (one
 // version of a song on one release); merging tracks moves it.
 type LovedTrackStore interface {
-	// LoveTrack loves a track. Loving an already-loved track keeps the
-	// earlier time.
-	LoveTrack(ctx context.Context, userID, trackID int32, lovedAt time.Time) error
+	// LoveTrack loves a track. source says where the love came from
+	// ("lastfm", "web", "spotify"). Loving an already-loved track keeps the
+	// earlier time and the original source.
+	LoveTrack(ctx context.Context, userID, trackID int32, lovedAt time.Time, source string) error
 	UnloveTrack(ctx context.Context, userID, trackID int32) error
+	// MarkUnloved records that the user unloved a track in Koito at a given
+	// time. Loving the track again clears it.
+	MarkUnloved(ctx context.Context, userID, trackID int32, at time.Time) error
+	// GetUnlovedTracks returns when the user last unloved each track in Koito.
+	GetUnlovedTracks(ctx context.Context, userID int32) (map[int32]time.Time, error)
+	// SetLoveSource changes where a love is recorded as coming from. It does
+	// nothing if the track isn't loved.
+	SetLoveSource(ctx context.Context, userID, trackID int32, source string) error
 	// GetLovedTracksPaginated lists loved tracks, most recently loved first.
 	GetLovedTracksPaginated(ctx context.Context, opts GetItemsOpts) (*PaginatedResponse[*models.LovedTrack], error)
 	// MatchTrackForLove finds the track a love by artist and title (and
 	// optionally a recording MBID) refers to. When several tracks match, for
 	// example the same song on an album and a compilation, it returns the
-	// most-played one. Returns ErrNotFound when nothing matches.
+	// most-played one, unless one of them is already loved. Returns
+	// ErrNotFound when nothing matches.
 	MatchTrackForLove(ctx context.Context, artist, title string, recordingMbzID uuid.UUID) (int32, error)
+	// GetLovedTrackIDsBySource returns the IDs of the user's tracks loved
+	// from source.
+	GetLovedTrackIDsBySource(ctx context.Context, userID int32, source string) ([]int32, error)
+	// GetLovedTracksForSync returns every track the user loved, with what's
+	// needed to find it on another service.
+	GetLovedTracksForSync(ctx context.Context, userID int32) ([]LovedTrackForSync, error)
+	// GetTrackForSync returns one track's sync details, loved by the user or
+	// not (Loved says which).
+	GetTrackForSync(ctx context.Context, userID, trackID int32) (*LovedTrackForSync, error)
 }
 
 type ExportStore interface {
