@@ -376,7 +376,7 @@ func TestImportLastFMLoved(t *testing.T) {
 	assert.EqualValues(t, 1749000200, track.LovedAt)
 
 	// Loving again keeps the earlier time.
-	require.NoError(t, store.LoveTrack(ctx, 1, track.ID, time.Unix(1800000000, 0)))
+	require.NoError(t, store.LoveTrack(ctx, 1, track.ID, time.Unix(1800000000, 0), "test"))
 	track, err = store.GetTrack(ctx, db.GetTrackOpts{ID: track.ID})
 	require.NoError(t, err)
 	assert.EqualValues(t, 1749000200, track.LovedAt)
