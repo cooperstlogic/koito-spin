@@ -21,14 +21,14 @@ Koito is a very good scrobbler and listening-stats site, but upstream has been q
 - **Security and dependency updates.** Go modules with reachable known vulnerabilities are updated, CodeQL alerts are fixed (bounded request numbers, `Secure` cookie, workflow permissions), client dependencies are bumped, and Dependabot watches for new ones.
 - **spin's branding** lives in [`branding/spin/`](branding/spin/) and is only used when built with `BRANDING=spin`.
 
-**What hasn't changed:** the database schema, the API, importing, relaying and configuration (one new, optional setting: `KOITO_DISCOGS_TOKEN`). Data from this fork works with upstream Koito v0.3.2 and the other way round, so you can switch in either direction.
+**What hasn't changed so far:** the database schema, the API, importing, relaying and configuration (one new, optional setting: `KOITO_DISCOGS_TOKEN`). Until this fork adds its first migration, its data still works with upstream Koito v0.3.2 and the other way round. After that, switching back to upstream won't be supported.
 
 ## What's changing
 
-- **Staying close to upstream.** `main` tracks upstream Koito; this fork's work is on `spin`, the default branch. If upstream becomes active again, its changes get merged in.
-- **Offering changes upstream.** The changes are small, separate commits so the generic ones (the title setting, polling, the update check) can be offered back to Koito.
+- **Going its own way.** This fork now builds what spin needs, including database changes, without staying compatible with upstream. `main` still mirrors upstream Koito and this fork's work is on `spin`, the default branch; upstream changes are merged in when they're worth it.
+- **Offering changes upstream** where they're generic (the title setting, polling, the update check), as small, separate commits.
 - **Keeping dependencies current.** Dependabot opens updates; they go through the same PR checks as everything else.
-- **No database changes.** That rule keeps the fork interchangeable with upstream.
+- **Database changes are allowed.** The fork's migrations live in `db/migrations_sqlite/` numbered from `100_`, so they can't take a number upstream uses next. Each has a working `-- +goose Down`. Back up before running a build that adds one.
 
 ## Using it
 
