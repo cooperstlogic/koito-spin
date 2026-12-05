@@ -18,7 +18,7 @@ import Sidebar from "./components/sidebar/Sidebar";
 import Footer from "./components/Footer";
 import { AppProvider } from "./providers/AppProvider";
 import { initTimezoneCookie } from "./tz";
-import { siteTitle } from "~/branding";
+import { notFoundImage, siteTitle } from "~/branding";
 
 initTimezoneCookie();
 
@@ -143,7 +143,7 @@ export function ErrorBoundary() {
           <div className="w-full flex flex-col">
             <main className="pt-16 p-4 w-4/5 min-w-[350px] mx-auto flex-grow">
               <div className="md:flex gap-4">
-                <img className="w-[200px] rounded mb-3" src="../yuu.jpg" />
+                <img className="w-[200px] rounded mb-3" src={notFoundImage} alt="" />
                 <div>
                   <h1>{message}</h1>
                   <p>{details}</p>
