@@ -1,4 +1,4 @@
-import { Disc3, ExternalLink, History, Home, Info } from "lucide-react";
+import { Disc3, ExternalLink, Heart, History, Home, Info } from "lucide-react";
 import SidebarSearch from "./SidebarSearch";
 import SidebarItem from "./SidebarItem";
 import SidebarSettings from "./SidebarSettings";
@@ -53,6 +53,15 @@ export default function Sidebar() {
           modal={<></>}
         >
           <History size={iconSize} />
+        </SidebarItem>
+        <SidebarItem
+          space={10}
+          to="/loved"
+          name="Loved"
+          onClick={() => {}}
+          modal={<></>}
+        >
+          <Heart size={iconSize} />
         </SidebarItem>
         <SidebarItem
           space={10}

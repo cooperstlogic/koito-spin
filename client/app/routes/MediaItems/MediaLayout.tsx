@@ -40,6 +40,7 @@ interface Props {
   mergeCleanerFunc: MergeSearchCleanerFunc;
   children: React.ReactNode;
   subContent: React.ReactNode;
+  titleExtra?: React.ReactNode; // shown after the title, e.g. the love button
 }
 
 export default function MediaLayout(props: Props) {
@@ -115,6 +116,11 @@ export default function MediaLayout(props: Props) {
                 <span className="text-xl font-medium text-(--color-fg-secondary) pl-2">
                   {props.rank !== 0 && "#" + props.rank}
                 </span>
+                {props.titleExtra && (
+                  <span className="inline-flex align-middle pl-3">
+                    {props.titleExtra}
+                  </span>
+                )}
               </h5>
             </div>
             <div className="flex flex-col gap-1.5 items-start">

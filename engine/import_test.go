@@ -340,3 +340,44 @@ func TestImportKoito(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 6, count)
 }
+
+func TestImportLastFMLoved(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+
+	// Drop both files in at once: the loved tracks must be imported after
+	// the history they attach to, even though their name sorts first.
+	destDir := filepath.Join(cfg.ConfigDir(), "import")
+	for _, name := range []string{"recenttracks-shoko2-1749776100.json", "lovedtracks-shoko2-1749776200.json"} {
+		input, err := os.ReadFile(path.Join("..", "test_assets", name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(destDir, name), input, os.ModePerm))
+	}
+
+	engine.RunImporter(logger.Get(), store, &mbz.MbzErrorCaller{})
+
+	loved, err := store.GetLovedTracksPaginated(ctx, db.GetItemsOpts{Limit: 20, Page: 1})
+	require.NoError(t, err)
+	// "A Song Never Played" matches nothing and is skipped.
+	require.Len(t, loved.Items, 2)
+	assert.EqualValues(t, 2, loved.TotalCount)
+
+	// Most recently loved first. Artist and title match ignoring case.
+	assert.Equal(t, "放課後の記憶", loved.Items[0].Track.Title)
+	assert.EqualValues(t, 1749000200, loved.Items[0].LovedAt)
+	// Matched by recording MBID although the artist is spelled differently.
+	assert.Equal(t, "Uncomfortably Numb", loved.Items[1].Track.Title)
+	assert.EqualValues(t, 1749000100, loved.Items[1].LovedAt)
+	require.NotEmpty(t, loved.Items[1].Track.Artists)
+	assert.Equal(t, "American Football", loved.Items[1].Track.Artists[0].Name)
+
+	track, err := store.GetTrack(ctx, db.GetTrackOpts{ID: loved.Items[0].Track.ID})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1749000200, track.LovedAt)
+
+	// Loving again keeps the earlier time.
+	require.NoError(t, store.LoveTrack(ctx, 1, track.ID, time.Unix(1800000000, 0)))
+	track, err = store.GetTrack(ctx, db.GetTrackOpts{ID: track.ID})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1749000200, track.LovedAt)
+}

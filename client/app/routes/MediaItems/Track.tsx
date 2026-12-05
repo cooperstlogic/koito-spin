@@ -5,6 +5,8 @@ import MediaLayout from "./MediaLayout";
 import ActivityGrid from "~/components/ActivityGrid";
 import { timeListenedString } from "~/utils/utils";
 import InterestGraph from "~/components/InterestGraph";
+import LoveButton from "~/components/LoveButton";
+import useWindowWidth from "~/hooks/useWindowWidth";
 
 export async function clientLoader({ params }: LoaderFunctionArgs) {
   let res = await fetch(`/apis/web/v1/track/${params.id}`);
@@ -25,6 +27,7 @@ export async function clientLoader({ params }: LoaderFunctionArgs) {
 export default function Track() {
   const { track, album } = useLoaderData();
   const period = "all_time";
+  const heartSize = useWindowWidth() > 768 ? 30 : 22;
 
   return (
     <MediaLayout
@@ -38,6 +41,13 @@ export default function Track() {
       listenCount={track.listen_count}
       firstListen={track.first_listen}
       imgItemId={track.album_id}
+      titleExtra={
+        <LoveButton
+          trackId={track.id}
+          lovedAt={track.loved_at}
+          size={heartSize}
+        />
+      }
       mergeFunc={mergeTracks}
       mergeCleanerFunc={(r, id) => {
         r.albums = [];

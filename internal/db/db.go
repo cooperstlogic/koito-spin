@@ -109,6 +109,22 @@ type ImageStore interface {
 	GetUserUploadedImageIDs(ctx context.Context) ([]uuid.UUID, error)
 }
 
+// LovedTrackStore holds loved tracks. A love belongs to one track (one
+// version of a song on one release); merging tracks moves it.
+type LovedTrackStore interface {
+	// LoveTrack loves a track. Loving an already-loved track keeps the
+	// earlier time.
+	LoveTrack(ctx context.Context, userID, trackID int32, lovedAt time.Time) error
+	UnloveTrack(ctx context.Context, userID, trackID int32) error
+	// GetLovedTracksPaginated lists loved tracks, most recently loved first.
+	GetLovedTracksPaginated(ctx context.Context, opts GetItemsOpts) (*PaginatedResponse[*models.LovedTrack], error)
+	// MatchTrackForLove finds the track a love by artist and title (and
+	// optionally a recording MBID) refers to. When several tracks match, for
+	// example the same song on an album and a compilation, it returns the
+	// most-played one. Returns ErrNotFound when nothing matches.
+	MatchTrackForLove(ctx context.Context, artist, title string, recordingMbzID uuid.UUID) (int32, error)
+}
+
 type ExportStore interface {
 	GetExportPage(ctx context.Context, opts GetExportPageOpts) ([]*ExportItem, error)
 }
@@ -121,6 +137,7 @@ type DB interface {
 	UserStore
 	ImageStore
 	ExportStore
+	LovedTrackStore
 	Ping(ctx context.Context) error
 	Close(ctx context.Context)
 	PurgeAllData(ctx context.Context) error
