@@ -8,6 +8,8 @@ interface Props {
   size: "sm" | "md" | "lg";
   link: string;
   title: ReactNode;
+  // shown after the title, outside its two-line clamp so it is never cut off
+  titleExtra?: ReactNode;
   alt: string;
   subtitle?: ReactNode;
   meta?: ReactNode;
@@ -69,6 +71,7 @@ export default function MediaItem({
   image,
   size,
   title,
+  titleExtra,
   link,
   subtitle,
   meta,
@@ -77,6 +80,16 @@ export default function MediaItem({
   alignTop,
   lazy,
 }: Props) {
+  // with an extra after the title, the row keeps the minimum width instead,
+  // so the extra sits right after a short title
+  const titleLink = (
+    <Link to={link} style={titleExtra ? undefined : { minWidth: sizeToPx(size) }}>
+      <div className="line-clamp-2 wrap-anywhere hover:text-(--color-fg-secondary)">
+        {title}
+      </div>
+    </Link>
+  );
+
   return (
     <div
       className={`flex ${alignTop ? "items-start" : "items-center"} gap-3 ${
@@ -90,11 +103,17 @@ export default function MediaItem({
         className="flex flex-col items-start"
         style={alignTop ? { marginTop: 6 } : undefined}
       >
-        <Link to={link} style={{ minWidth: sizeToPx(size) }}>
-          <div className="line-clamp-2 wrap-anywhere hover:text-(--color-fg-secondary)">
-            {title}
+        {titleExtra ? (
+          <div
+            className="flex items-center"
+            style={{ minWidth: sizeToPx(size) }}
+          >
+            {titleLink}
+            {titleExtra}
           </div>
-        </Link>
+        ) : (
+          titleLink
+        )}
         {subtitle !== undefined && (
           <div className="text-[12px] sm:text-[14px] wrap-anywhere">
             {subtitle}

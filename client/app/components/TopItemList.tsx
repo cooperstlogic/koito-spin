@@ -110,16 +110,13 @@ function ItemCard({
               image={typedItem.image}
               link={`/${type}/${typedItem.id}`}
               size="sm"
-              title={
-                isArtist ? (
-                  typedItem.name
-                ) : (
-                  <>
-                    {typedItem.title}
-                    {type === "track" && (
-                      <LovedHeart lovedAt={typedItem.loved_at} />
-                    )}
-                  </>
+              title={isArtist ? typedItem.name : typedItem.title}
+              titleExtra={
+                type === "track" && (
+                  <LovedHeart
+                    lovedAt={typedItem.loved_at}
+                    className="ml-1.5 shrink-0"
+                  />
                 )
               }
               alt={isArtist ? typedItem.name : typedItem.title}

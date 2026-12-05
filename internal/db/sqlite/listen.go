@@ -50,6 +50,7 @@ type listenRow struct {
 	listenedAt int64
 	trackID    int32
 	title      string
+	lovedAt    int64
 }
 
 func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) (*db.PaginatedResponse[*models.Listen], error) {
@@ -90,7 +91,8 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 	switch {
 	case opts.TrackID > 0:
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT l.listened_at, l.track_id, t.title
+			SELECT l.listened_at, l.track_id, t.title,
+				COALESCE((SELECT MIN(lt.loved_at) FROM loved_tracks lt WHERE lt.track_id = l.track_id), 0)
 			FROM listens l
 			JOIN tracks_with_title t ON l.track_id = t.id
 			WHERE l.listened_at BETWEEN ? AND ? AND t.id = ?
@@ -99,7 +101,8 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 		)
 	case opts.AlbumID > 0:
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT l.listened_at, l.track_id, t.title
+			SELECT l.listened_at, l.track_id, t.title,
+				COALESCE((SELECT MIN(lt.loved_at) FROM loved_tracks lt WHERE lt.track_id = l.track_id), 0)
 			FROM listens l
 			JOIN tracks_with_title t ON l.track_id = t.id
 			WHERE l.listened_at BETWEEN ? AND ? AND t.release_id = ?
@@ -108,7 +111,8 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 		)
 	case opts.ArtistID > 0:
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT l.listened_at, l.track_id, t.title
+			SELECT l.listened_at, l.track_id, t.title,
+				COALESCE((SELECT MIN(lt.loved_at) FROM loved_tracks lt WHERE lt.track_id = l.track_id), 0)
 			FROM listens l
 			JOIN tracks_with_title t ON l.track_id = t.id
 			JOIN artist_tracks at2 ON t.id = at2.track_id
@@ -118,7 +122,8 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 		)
 	default:
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT l.listened_at, l.track_id, t.title
+			SELECT l.listened_at, l.track_id, t.title,
+				COALESCE((SELECT MIN(lt.loved_at) FROM loved_tracks lt WHERE lt.track_id = l.track_id), 0)
 			FROM listens l
 			JOIN tracks_with_title t ON l.track_id = t.id
 			WHERE l.listened_at BETWEEN ? AND ?
@@ -133,7 +138,7 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 	var raw []listenRow
 	for rows.Next() {
 		var r listenRow
-		if err := rows.Scan(&r.listenedAt, &r.trackID, &r.title); err != nil {
+		if err := rows.Scan(&r.listenedAt, &r.trackID, &r.title, &r.lovedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -152,8 +157,9 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 		l := &models.Listen{
 			Time: time.Unix(r.listenedAt, 0).UTC(),
 			Track: models.SimpleTrack{
-				ID:    r.trackID,
-				Title: r.title,
+				ID:      r.trackID,
+				Title:   r.title,
+				LovedAt: r.lovedAt,
 			},
 		}
 		l.Track.Artists, err = s.artistsForTrack(ctx, r.trackID)
@@ -165,9 +171,6 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 			return nil, err
 		}
 		l.Track.Image = catalog.BuildImageList(imgid)
-		if l.Track.LovedAt, err = s.trackLovedAt(ctx, r.trackID); err != nil {
-			return nil, err
-		}
 		listens = append(listens, l)
 	}
 

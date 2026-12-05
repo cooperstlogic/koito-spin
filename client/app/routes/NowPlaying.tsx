@@ -111,19 +111,19 @@ export default function NowPlaying() {
 
           {track && (
             <>
-              <Link
-                to={`/track/${track.id}`}
-                className="np-title font-semibold leading-tight hover:underline"
-              >
-                {track.title}
-              </Link>
-              {!!track.loved_at && (
+              <div className="flex items-center gap-3 min-w-0">
+                <Link
+                  to={`/track/${track.id}`}
+                  className="np-title font-semibold leading-tight hover:underline"
+                >
+                  {track.title}
+                </Link>
                 <LovedHeart
                   lovedAt={track.loved_at}
                   size={26}
-                  className="ml-0"
+                  className="shrink-0"
                 />
-              )}
+              </div>
               <p className="text-xl text-(--color-fg-secondary)">
                 {track.artists.map((a, i) => (
                   <span key={a.id}>
