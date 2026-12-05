@@ -117,6 +117,11 @@ type LovedTrackStore interface {
 	// earlier time and the original source.
 	LoveTrack(ctx context.Context, userID, trackID int32, lovedAt time.Time, source string) error
 	UnloveTrack(ctx context.Context, userID, trackID int32) error
+	// MarkUnloved records that the user unloved a track in Koito at a given
+	// time. Loving the track again clears it.
+	MarkUnloved(ctx context.Context, userID, trackID int32, at time.Time) error
+	// GetUnlovedTracks returns when each track was last unloved in Koito.
+	GetUnlovedTracks(ctx context.Context) (map[int32]time.Time, error)
 	// SetLoveSource changes where a love is recorded as coming from. It does
 	// nothing if the track isn't loved.
 	SetLoveSource(ctx context.Context, userID, trackID int32, source string) error
@@ -133,7 +138,8 @@ type LovedTrackStore interface {
 	// GetLovedTracksForSync returns every loved track with what's needed to
 	// find it on another service.
 	GetLovedTracksForSync(ctx context.Context) ([]LovedTrackForSync, error)
-	// GetTrackForSync returns one track's sync details, loved or not.
+	// GetTrackForSync returns one track's sync details, loved or not
+	// (Loved says which).
 	GetTrackForSync(ctx context.Context, trackID int32) (*LovedTrackForSync, error)
 }
 

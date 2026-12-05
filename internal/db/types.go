@@ -62,5 +62,6 @@ type LovedTrackForSync struct {
 	Title   string
 	Artists []string // primary artist first
 	MbzID   *uuid.UUID
-	Source  string
+	Source  string // where the love came from; "" when not loved
+	Loved   bool
 }

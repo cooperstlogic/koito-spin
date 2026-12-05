@@ -626,6 +626,13 @@ func (s *Sqlite) MergeTracks(ctx context.Context, fromId, toId int32) error {
 		toId, fromId); err != nil {
 		return fmt.Errorf("MergeTracks: move loves: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO unloved_tracks (user_id, track_id, unloved_at)
+		SELECT user_id, ?, unloved_at FROM unloved_tracks WHERE track_id = ?
+		ON CONFLICT (user_id, track_id) DO UPDATE SET unloved_at = MAX(unloved_at, excluded.unloved_at)`,
+		toId, fromId); err != nil {
+		return fmt.Errorf("MergeTracks: move unloves: %w", err)
+	}
 
 	if fromRelease != toRelease {
 		// associate fromId's artists with toId's release

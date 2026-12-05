@@ -31,6 +31,10 @@ func (s *Sqlite) LoveTrack(ctx context.Context, userID, trackID int32, lovedAt t
 		userID, trackID, lovedAt.Unix(), source); err != nil {
 		return fmt.Errorf("LoveTrack: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM unloved_tracks WHERE user_id = ? AND track_id = ?`, userID, trackID); err != nil {
+		return fmt.Errorf("LoveTrack: %w", err)
+	}
 	return nil
 }
 
@@ -40,6 +44,35 @@ func (s *Sqlite) UnloveTrack(ctx context.Context, userID, trackID int32) error {
 		return fmt.Errorf("UnloveTrack: %w", err)
 	}
 	return nil
+}
+
+func (s *Sqlite) MarkUnloved(ctx context.Context, userID, trackID int32, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO unloved_tracks (user_id, track_id, unloved_at) VALUES (?,?,?)
+		ON CONFLICT (user_id, track_id) DO UPDATE SET unloved_at = MAX(unloved_at, excluded.unloved_at)`,
+		userID, trackID, at.Unix()); err != nil {
+		return fmt.Errorf("MarkUnloved: %w", err)
+	}
+	return nil
+}
+
+func (s *Sqlite) GetUnlovedTracks(ctx context.Context) (map[int32]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT track_id, MAX(unloved_at) FROM unloved_tracks GROUP BY track_id`)
+	if err != nil {
+		return nil, fmt.Errorf("GetUnlovedTracks: %w", err)
+	}
+	defer rows.Close()
+	out := map[int32]time.Time{}
+	for rows.Next() {
+		var id int32
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, fmt.Errorf("GetUnlovedTracks: %w", err)
+		}
+		out[id] = time.Unix(at, 0)
+	}
+	return out, rows.Err()
 }
 
 func (s *Sqlite) SetLoveSource(ctx context.Context, userID, trackID int32, source string) error {
@@ -194,6 +227,7 @@ func (s *Sqlite) GetLovedTracksForSync(ctx context.Context) ([]db.LovedTrackForS
 			return nil, fmt.Errorf("GetLovedTracksForSync: scan: %w", err)
 		}
 		item.MbzID = parseNullableUUID(mbzID)
+		item.Loved = true
 		items = append(items, item)
 	}
 	rows.Close()
@@ -213,8 +247,9 @@ func (s *Sqlite) GetTrackForSync(ctx context.Context, trackID int32) (*db.LovedT
 	var mbzID sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 		SELECT t.title, t.musicbrainz_id,
-			COALESCE((SELECT MIN(source) FROM loved_tracks WHERE track_id = t.id), '')
-		FROM tracks_with_title t WHERE t.id = ?`, trackID).Scan(&item.Title, &mbzID, &item.Source)
+			COALESCE((SELECT MIN(source) FROM loved_tracks WHERE track_id = t.id), ''),
+			EXISTS (SELECT 1 FROM loved_tracks WHERE track_id = t.id)
+		FROM tracks_with_title t WHERE t.id = ?`, trackID).Scan(&item.Title, &mbzID, &item.Source, &item.Loved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("GetTrackForSync: %w", db.ErrNotFound)
 	}

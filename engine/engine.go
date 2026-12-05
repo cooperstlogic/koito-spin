@@ -253,10 +253,15 @@ func Run(
 	l.Info().Msg("Engine: Beginning startup tasks...")
 
 	l.Debug().Msg("Engine: Checking import configuration")
+	// Closed once the startup import (if any) has finished.
+	importDone := make(chan struct{})
 	if !cfg.SkipImport() {
 		go func() {
+			defer close(importDone)
 			RunImporter(l, store, mbzC)
 		}()
+	} else {
+		close(importDone)
 	}
 
 	l.Info().Msg("Engine: Pruning orphaned images")
@@ -295,7 +300,13 @@ func Run(
 	if lbzC != nil || spotC != nil {
 		l.Info().Msgf("Engine: Syncing loves (ListenBrainz: %t, Spotify Liked Songs: %t)", lbzC != nil, spotC != nil)
 		go func() {
-			// Let a pending loved tracks import finish first.
+			// Let the import finish first, so loves imported from Last.fm keep
+			// their source, then wait a minute more.
+			select {
+			case <-ctx.Done():
+				return
+			case <-importDone:
+			}
 			select {
 			case <-ctx.Done():
 				return
