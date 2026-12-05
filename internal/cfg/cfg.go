@@ -40,6 +40,11 @@ const (
 	SUBSONIC_PARAMS_ENV            = "KOITO_SUBSONIC_PARAMS"
 	LASTFM_API_KEY_ENV             = "KOITO_LASTFM_API_KEY"
 	DISCOGS_TOKEN_ENV              = "KOITO_DISCOGS_TOKEN"
+	LBZ_FEEDBACK_TOKEN_ENV         = "KOITO_LBZ_FEEDBACK_TOKEN"
+	LBZ_FEEDBACK_URL_ENV           = "KOITO_LBZ_FEEDBACK_URL"
+	SPOTIFY_CLIENT_ID_ENV          = "KOITO_SPOTIFY_CLIENT_ID"
+	SPOTIFY_CLIENT_SECRET_ENV      = "KOITO_SPOTIFY_CLIENT_SECRET"
+	SPOTIFY_REFRESH_TOKEN_ENV      = "KOITO_SPOTIFY_REFRESH_TOKEN"
 	SKIP_IMPORT_ENV                = "KOITO_SKIP_IMPORT"
 	ALLOWED_HOSTS_ENV              = "KOITO_ALLOWED_HOSTS"
 	CORS_ORIGINS_ENV               = "KOITO_CORS_ALLOWED_ORIGINS"
@@ -77,6 +82,11 @@ type config struct {
 	subsonicParams         string
 	lastfmApiKey           string
 	discogsToken           string
+	lbzFeedbackToken       string
+	lbzFeedbackURL         string
+	spotifyClientID        string
+	spotifyClientSecret    string
+	spotifyRefreshToken    string
 	subsonicEnabled        bool
 	skipImport             bool
 	fetchImageDuringImport bool
@@ -178,6 +188,16 @@ func loadConfig(getenv func(string) string, version string) (*config, error) {
 	}
 	cfg.lastfmApiKey = getenv(LASTFM_API_KEY_ENV)
 	cfg.discogsToken = getenv(DISCOGS_TOKEN_ENV)
+	cfg.lbzFeedbackToken = getenv(LBZ_FEEDBACK_TOKEN_ENV)
+	cfg.lbzFeedbackURL = getenv(LBZ_FEEDBACK_URL_ENV)
+	cfg.spotifyClientID = getenv(SPOTIFY_CLIENT_ID_ENV)
+	cfg.spotifyClientSecret = getenv(SPOTIFY_CLIENT_SECRET_ENV)
+	cfg.spotifyRefreshToken = getenv(SPOTIFY_REFRESH_TOKEN_ENV)
+	// The sync runs once a refresh token is set, so the app's ID and secret
+	// can be configured before authorizing.
+	if cfg.spotifyRefreshToken != "" && (cfg.spotifyClientID == "" || cfg.spotifyClientSecret == "") {
+		return nil, fmt.Errorf("loadConfig: invalid configuration: %s needs %s and %s", SPOTIFY_REFRESH_TOKEN_ENV, SPOTIFY_CLIENT_ID_ENV, SPOTIFY_CLIENT_SECRET_ENV)
+	}
 	cfg.skipImport = parseBool(getenv(SKIP_IMPORT_ENV))
 
 	cfg.userAgent = fmt.Sprintf("Koito %s (contact@koito.io)", version)

@@ -74,7 +74,7 @@ func ImportLastFMLovedFile(ctx context.Context, store db.LovedTrackStore, filena
 			if err != nil {
 				return fmt.Errorf("ImportLastFMLovedFile: %w", err)
 			}
-			if err := store.LoveTrack(ctx, 1, trackID, lovedAt); err != nil {
+			if err := store.LoveTrack(ctx, 1, trackID, lovedAt, "lastfm"); err != nil {
 				return fmt.Errorf("ImportLastFMLovedFile: %w", err)
 			}
 			loved++

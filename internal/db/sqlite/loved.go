@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func (s *Sqlite) LoveTrack(ctx context.Context, userID, trackID int32, lovedAt time.Time) error {
+func (s *Sqlite) LoveTrack(ctx context.Context, userID, trackID int32, lovedAt time.Time, source string) error {
 	if trackID == 0 {
 		return errors.New("LoveTrack: track id not specified")
 	}
@@ -26,9 +26,9 @@ func (s *Sqlite) LoveTrack(ctx context.Context, userID, trackID int32, lovedAt t
 		return fmt.Errorf("LoveTrack: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, `
-		INSERT INTO loved_tracks (user_id, track_id, loved_at) VALUES (?,?,?)
+		INSERT INTO loved_tracks (user_id, track_id, loved_at, source) VALUES (?,?,?,?)
 		ON CONFLICT (user_id, track_id) DO UPDATE SET loved_at = MIN(loved_at, excluded.loved_at)`,
-		userID, trackID, lovedAt.Unix()); err != nil {
+		userID, trackID, lovedAt.Unix(), source); err != nil {
 		return fmt.Errorf("LoveTrack: %w", err)
 	}
 	return nil
@@ -112,7 +112,8 @@ func (s *Sqlite) MatchTrackForLove(ctx context.Context, artist, title string, re
 	}
 	// Candidates: the track with this recording MBID, plus every track with
 	// an alias equal to the title (ignoring case) by an artist with an alias
-	// equal to the artist name.
+	// equal to the artist name. An already-loved candidate wins, so a love
+	// doesn't move to another version when play counts change.
 	var id int32
 	err := s.db.QueryRowContext(ctx, `
 		WITH candidates AS (
@@ -126,7 +127,8 @@ func (s *Sqlite) MatchTrackForLove(ctx context.Context, artist, title string, re
 		)
 		SELECT c.track_id
 		FROM candidates c
-		ORDER BY (SELECT COUNT(*) FROM listens l WHERE l.track_id = c.track_id) DESC, c.track_id
+		ORDER BY EXISTS (SELECT 1 FROM loved_tracks lt WHERE lt.track_id = c.track_id) DESC,
+			(SELECT COUNT(*) FROM listens l WHERE l.track_id = c.track_id) DESC, c.track_id
 		LIMIT 1`, mbzID, mbzID, title, artist).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("MatchTrackForLove: %w", db.ErrNotFound)
@@ -145,4 +147,89 @@ func (s *Sqlite) trackLovedAt(ctx context.Context, trackID int32) (int64, error)
 		return 0, fmt.Errorf("trackLovedAt: %w", err)
 	}
 	return lovedAt.Int64, nil
+}
+
+func (s *Sqlite) GetLovedTrackIDsBySource(ctx context.Context, source string) ([]int32, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT track_id FROM loved_tracks WHERE source = ? ORDER BY track_id`, source)
+	if err != nil {
+		return nil, fmt.Errorf("GetLovedTrackIDsBySource: %w", err)
+	}
+	defer rows.Close()
+	var ids []int32
+	for rows.Next() {
+		var id int32
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("GetLovedTrackIDsBySource: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *Sqlite) GetLovedTracksForSync(ctx context.Context) ([]db.LovedTrackForSync, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, t.title, t.musicbrainz_id, MIN(lt.source)
+		FROM loved_tracks lt
+		JOIN tracks_with_title t ON t.id = lt.track_id
+		GROUP BY t.id
+		ORDER BY t.id`)
+	if err != nil {
+		return nil, fmt.Errorf("GetLovedTracksForSync: %w", err)
+	}
+	var items []db.LovedTrackForSync
+	for rows.Next() {
+		var item db.LovedTrackForSync
+		var mbzID sql.NullString
+		if err := rows.Scan(&item.TrackID, &item.Title, &mbzID, &item.Source); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("GetLovedTracksForSync: scan: %w", err)
+		}
+		item.MbzID = parseNullableUUID(mbzID)
+		items = append(items, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("GetLovedTracksForSync: %w", err)
+	}
+	for i := range items {
+		if items[i].Artists, err = s.artistNamesForTrack(ctx, items[i].TrackID); err != nil {
+			return nil, fmt.Errorf("GetLovedTracksForSync: %w", err)
+		}
+	}
+	return items, nil
+}
+
+func (s *Sqlite) GetTrackForSync(ctx context.Context, trackID int32) (*db.LovedTrackForSync, error) {
+	item := db.LovedTrackForSync{TrackID: trackID}
+	var mbzID sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT t.title, t.musicbrainz_id,
+			COALESCE((SELECT MIN(source) FROM loved_tracks WHERE track_id = t.id), '')
+		FROM tracks_with_title t WHERE t.id = ?`, trackID).Scan(&item.Title, &mbzID, &item.Source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("GetTrackForSync: %w", db.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("GetTrackForSync: %w", err)
+	}
+	item.MbzID = parseNullableUUID(mbzID)
+	if item.Artists, err = s.artistNamesForTrack(ctx, trackID); err != nil {
+		return nil, fmt.Errorf("GetTrackForSync: %w", err)
+	}
+	return &item, nil
+}
+
+// artistNamesForTrack returns a track's artist names, primary artists first
+// (artistsForTrack's order).
+func (s *Sqlite) artistNamesForTrack(ctx context.Context, trackID int32) ([]string, error) {
+	artists, err := s.artistsForTrack(ctx, trackID)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(artists))
+	for _, a := range artists {
+		names = append(names, a.Name)
+	}
+	return names, nil
 }

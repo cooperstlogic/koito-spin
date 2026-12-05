@@ -3,11 +3,11 @@ package handlers
 import (
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/gabehf/koito/engine/middleware"
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/logger"
+	"github.com/gabehf/koito/internal/loves"
 	"github.com/gabehf/koito/internal/utils"
 )
 
@@ -30,16 +30,16 @@ func GetLovedTracksHandler(store db.LovedTrackStore) http.HandlerFunc {
 }
 
 // LoveTrackHandler loves a track (PUT /track/{id}/love).
-func LoveTrackHandler(store db.LovedTrackStore) http.HandlerFunc {
-	return setLoved(store, true)
+func LoveTrackHandler(svc *loves.Service) http.HandlerFunc {
+	return setLoved(svc, true)
 }
 
 // UnloveTrackHandler removes a love (DELETE /track/{id}/love).
-func UnloveTrackHandler(store db.LovedTrackStore) http.HandlerFunc {
-	return setLoved(store, false)
+func UnloveTrackHandler(svc *loves.Service) http.HandlerFunc {
+	return setLoved(svc, false)
 }
 
-func setLoved(store db.LovedTrackStore, love bool) http.HandlerFunc {
+func setLoved(svc *loves.Service, love bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		l := logger.FromContext(ctx)
@@ -56,9 +56,9 @@ func setLoved(store db.LovedTrackStore, love bool) http.HandlerFunc {
 		}
 
 		if love {
-			err = store.LoveTrack(ctx, user.ID, int32(trackID), time.Now())
+			err = svc.Love(ctx, user.ID, int32(trackID))
 		} else {
-			err = store.UnloveTrack(ctx, user.ID, int32(trackID))
+			err = svc.Unlove(ctx, user.ID, int32(trackID))
 		}
 		if errors.Is(err, db.ErrNotFound) {
 			utils.WriteError(w, "track not found", http.StatusNotFound)
