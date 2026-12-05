@@ -1,5 +1,6 @@
 import { Link } from "react-router";
 import ArtistLinks from "./ArtistLinks";
+import { LovedHeart } from "./LoveButton";
 import MediaItem, { MediaItemSkeleton } from "./primitives/MediaItem";
 import {
   type Album,
@@ -109,7 +110,18 @@ function ItemCard({
               image={typedItem.image}
               link={`/${type}/${typedItem.id}`}
               size="sm"
-              title={isArtist ? typedItem.name : typedItem.title}
+              title={
+                isArtist ? (
+                  typedItem.name
+                ) : (
+                  <>
+                    {typedItem.title}
+                    {type === "track" && (
+                      <LovedHeart lovedAt={typedItem.loved_at} />
+                    )}
+                  </>
+                )
+              }
               alt={isArtist ? typedItem.name : typedItem.title}
               meta={meta}
               lazy

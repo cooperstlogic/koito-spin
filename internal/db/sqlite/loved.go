@@ -80,6 +80,7 @@ func (s *Sqlite) GetLovedTracksPaginated(ctx context.Context, opts db.GetItemsOp
 			return nil, fmt.Errorf("GetLovedTracksPaginated: scan: %w", err)
 		}
 		item.Track.Image = catalog.BuildImageList(parseNullableUUID(image))
+		item.Track.LovedAt = item.LovedAt
 		items = append(items, &item)
 	}
 	rows.Close()
@@ -134,4 +135,14 @@ func (s *Sqlite) MatchTrackForLove(ctx context.Context, artist, title string, re
 		return 0, fmt.Errorf("MatchTrackForLove: %w", err)
 	}
 	return id, nil
+}
+
+// trackLovedAt returns when a track was loved (unix seconds), or 0.
+func (s *Sqlite) trackLovedAt(ctx context.Context, trackID int32) (int64, error) {
+	var lovedAt sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT MIN(loved_at) FROM loved_tracks WHERE track_id = ?`, trackID).Scan(&lovedAt); err != nil {
+		return 0, fmt.Errorf("trackLovedAt: %w", err)
+	}
+	return lovedAt.Int64, nil
 }

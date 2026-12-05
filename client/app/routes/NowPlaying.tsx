@@ -10,6 +10,7 @@ import {
 } from "api/api";
 import { timeSince } from "~/utils/utils";
 import { siteTitle } from "~/branding";
+import { LovedHeart } from "~/components/LoveButton";
 
 // Standalone now playing view for a phone or a spare screen: no sidebar, updates itself.
 
@@ -116,6 +117,13 @@ export default function NowPlaying() {
               >
                 {track.title}
               </Link>
+              {!!track.loved_at && (
+                <LovedHeart
+                  lovedAt={track.loved_at}
+                  size={26}
+                  className="ml-0"
+                />
+              )}
               <p className="text-xl text-(--color-fg-secondary)">
                 {track.artists.map((a, i) => (
                   <span key={a.id}>

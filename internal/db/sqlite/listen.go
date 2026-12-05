@@ -165,6 +165,9 @@ func (s *Sqlite) GetListensPaginated(ctx context.Context, opts db.GetItemsOpts) 
 			return nil, err
 		}
 		l.Track.Image = catalog.BuildImageList(imgid)
+		if l.Track.LovedAt, err = s.trackLovedAt(ctx, r.trackID); err != nil {
+			return nil, err
+		}
 		listens = append(listens, l)
 	}
 

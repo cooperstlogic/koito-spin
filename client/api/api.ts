@@ -358,6 +358,7 @@ type SimpleTrack = {
   title: string;
   artists: SimpleArtists[];
   image: ImageList;
+  loved_at: number; // unix seconds, 0 if not loved
 };
 type Artist = {
   id: number;
