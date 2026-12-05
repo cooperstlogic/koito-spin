@@ -67,3 +67,31 @@ export default function LoveButton({ trackId, lovedAt, size = 24 }: Props) {
     </button>
   );
 }
+
+// A small filled heart for lists, shown only when the track is loved.
+export function LovedHeart({
+  lovedAt,
+  size = 12,
+  className = "",
+}: {
+  lovedAt?: number;
+  size?: number;
+  className?: string;
+}) {
+  if (!lovedAt) return null;
+  const label = `Loved on ${new Date(lovedAt * 1000).toLocaleDateString()}`;
+  return (
+    <span
+      title={label}
+      role="img"
+      aria-label={label}
+      className={`inline-flex align-middle ml-1.5 ${className}`}
+    >
+      <Heart
+        size={size}
+        aria-hidden
+        className="fill-(--color-primary) stroke-(--color-primary)"
+      />
+    </span>
+  );
+}

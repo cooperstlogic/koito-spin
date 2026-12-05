@@ -13,6 +13,7 @@ import (
 	"github.com/gabehf/koito/engine/middleware"
 	"github.com/gabehf/koito/internal/cfg"
 	"github.com/gabehf/koito/internal/db"
+	"github.com/gabehf/koito/internal/loves"
 	mbz "github.com/gabehf/koito/internal/mbz"
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
@@ -25,6 +26,7 @@ func bindRoutes(
 	ready *atomic.Bool,
 	db db.DB,
 	mbz mbz.MusicBrainzCaller,
+	lovesSvc *loves.Service,
 ) {
 	if !(len(cfg.AllowedOrigins()) == 0) && !(cfg.AllowedOrigins()[0] == "") {
 		r.Use(cors.Handler(cors.Options{
@@ -119,8 +121,8 @@ func bindRoutes(
 			r.Patch("/track/{id}", handlers.UpdateTrackHandler(db))
 			r.Patch("/track/{id}/aliases/primary", handlers.SetPrimaryTrackAliasHandler(db))
 			r.Patch("/track/{id}/artists/{artist_id}", handlers.SetPrimaryTrackArtistHandler(db))
-			r.Put("/track/{id}/love", handlers.LoveTrackHandler(db))
-			r.Delete("/track/{id}/love", handlers.UnloveTrackHandler(db))
+			r.Put("/track/{id}/love", handlers.LoveTrackHandler(lovesSvc))
+			r.Delete("/track/{id}/love", handlers.UnloveTrackHandler(lovesSvc))
 
 			r.Post("/listens", handlers.SubmitListenWithIDHandler(db))
 			r.Delete("/listens", handlers.DeleteListenHandler(db))

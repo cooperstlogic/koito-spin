@@ -92,12 +92,9 @@ func (s *Sqlite) getTrackByID(ctx context.Context, id int32) (*models.Track, err
 		) WHERE track_id = ?`, id).Scan(&rank)
 	track.AllTimeRank = rank
 
-	var lovedAt sql.NullInt64
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT MIN(loved_at) FROM loved_tracks WHERE track_id = ?`, id).Scan(&lovedAt); err != nil {
-		return nil, fmt.Errorf("getTrackByID: loved: %w", err)
+	if track.LovedAt, err = s.trackLovedAt(ctx, id); err != nil {
+		return nil, fmt.Errorf("getTrackByID: %w", err)
 	}
-	track.LovedAt = lovedAt.Int64
 
 	return &track, nil
 }
@@ -582,6 +579,10 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 			return nil, err
 		}
 
+		if t.LovedAt, err = s.trackLovedAt(ctx, t.ID); err != nil {
+			return nil, err
+		}
+
 		item.Item = &t
 		tracks = append(tracks, item)
 	}
@@ -620,8 +621,8 @@ func (s *Sqlite) MergeTracks(ctx context.Context, fromId, toId int32) error {
 	// move loves; when both tracks are loved, keep the earlier time. The
 	// "from" track's own rows go with it when it is deleted below.
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO loved_tracks (user_id, track_id, loved_at)
-		SELECT user_id, ?, loved_at FROM loved_tracks WHERE track_id = ?
+		INSERT INTO loved_tracks (user_id, track_id, loved_at, source)
+		SELECT user_id, ?, loved_at, source FROM loved_tracks WHERE track_id = ?
 		ON CONFLICT (user_id, track_id) DO UPDATE SET loved_at = MIN(loved_at, excluded.loved_at)`,
 		toId, fromId); err != nil {
 		return fmt.Errorf("MergeTracks: move loves: %w", err)
