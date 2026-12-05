@@ -23,9 +23,13 @@ const (
 	defaultTokenURL = "https://accounts.spotify.com/api/token"
 )
 
-// ErrForbidden is returned when Spotify refuses a request, usually because
-// the refresh token wasn't granted the scope it needs.
+// ErrForbidden is returned when Spotify refuses a request (403).
 var ErrForbidden = errors.New("spotify: forbidden")
+
+// ErrNoModifyScope is returned when Spotify refuses a change to Liked Songs,
+// almost always because the refresh token wasn't granted
+// user-library-modify. It wraps ErrForbidden.
+var ErrNoModifyScope = fmt.Errorf("%w: changing Liked Songs needs the user-library-modify scope", ErrForbidden)
 
 // SavedTrack is one of the user's Liked Songs.
 type SavedTrack struct {
@@ -166,6 +170,9 @@ func (c *Client) changeLibrary(ctx context.Context, method string, ids []string)
 	}
 	u := c.apiURL + "/me/library?" + url.Values{"uris": {strings.Join(uris, ",")}}.Encode()
 	if err := c.do(ctx, method, u, nil); err != nil {
+		if errors.Is(err, ErrForbidden) {
+			return fmt.Errorf("%s /me/library: %w (%w)", method, ErrNoModifyScope, err)
+		}
 		return fmt.Errorf("%s /me/library: %w", method, err)
 	}
 	return nil

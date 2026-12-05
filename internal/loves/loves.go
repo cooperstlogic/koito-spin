@@ -21,6 +21,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// SyncUserID is the Koito user whose loves are synced: the first user, the
+// admin Koito creates at its first start. The ListenBrainz token and the
+// Spotify refresh token are that user's; other users' loves stay in Koito.
+const SyncUserID int32 = 1
+
 // Sources of a love.
 const (
 	SourceWeb     = "web"
@@ -68,18 +73,22 @@ func NewService(store db.DB, lbz ListenBrainz, spot LikedSongs) *Service {
 	return &Service{store: store, lbz: lbz, spot: spot, spotTried: map[int32]bool{}}
 }
 
-// Love loves a track from the web UI or API and, in the background, on
-// ListenBrainz and in Spotify's Liked Songs.
+// Love loves a track from the web UI or API and, for the sync user
+// (SyncUserID), in the background on ListenBrainz and in Spotify's Liked
+// Songs.
 func (s *Service) Love(ctx context.Context, userID, trackID int32) error {
 	if err := s.store.LoveTrack(ctx, userID, trackID, time.Now(), SourceWeb); err != nil {
 		return err
 	}
-	s.push(ctx, userID, trackID)
+	if userID == SyncUserID {
+		s.push(ctx, trackID)
+	}
 	return nil
 }
 
-// Unlove removes a love and, in the background, the love on ListenBrainz and
-// the song from Spotify's Liked Songs, wherever the love came from. The
+// Unlove removes a love and, for the sync user, in the background the love
+// on ListenBrainz and the song from Spotify's Liked Songs, wherever the love
+// came from. The
 // unlove is remembered, so the Spotify sync doesn't love the track again from
 // a Liked Song added before it (if removing that song failed, the sync
 // retries).
@@ -90,7 +99,9 @@ func (s *Service) Unlove(ctx context.Context, userID, trackID int32) error {
 	if err := s.store.MarkUnloved(ctx, userID, trackID, time.Now()); err != nil {
 		return err
 	}
-	s.push(ctx, userID, trackID)
+	if userID == SyncUserID {
+		s.push(ctx, trackID)
+	}
 	return nil
 }
 
@@ -98,12 +109,12 @@ func (s *Service) Unlove(ctx context.Context, userID, trackID int32) error {
 // background. Each push sends the track's state when it runs, not when it was
 // started, so quickly loving and unloving can't leave the other services in
 // the wrong state, whichever push runs first.
-func (s *Service) push(ctx context.Context, userID, trackID int32) {
+func (s *Service) push(ctx context.Context, trackID int32) {
 	if s.lbz != nil {
 		s.pushes.Go(func() { s.pushInBackground(ctx, trackID) })
 	}
 	if s.spot != nil && !s.spotReadOnly.Load() {
-		s.pushes.Go(func() { s.pushSpotifyInBackground(ctx, userID, trackID) })
+		s.pushes.Go(func() { s.pushSpotifyInBackground(ctx, trackID) })
 	}
 }
 
@@ -118,7 +129,7 @@ func (s *Service) pushInBackground(reqCtx context.Context, trackID int32) {
 	defer cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	track, err := s.store.GetTrackForSync(ctx, trackID)
+	track, err := s.store.GetTrackForSync(ctx, SyncUserID, trackID)
 	if err != nil {
 		l.Err(err).Msgf("Loves: Could not read track %d to update ListenBrainz", trackID)
 		return
@@ -151,7 +162,7 @@ func (s *Service) SyncListenBrainz(ctx context.Context) error {
 	l := logger.FromContext(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	koito, err := s.store.GetLovedTracksForSync(ctx)
+	koito, err := s.store.GetLovedTracksForSync(ctx, SyncUserID)
 	if err != nil {
 		return fmt.Errorf("SyncListenBrainz: %w", err)
 	}
@@ -299,7 +310,7 @@ func firstArtist(t *db.LovedTrackForSync) string {
 	return t.Artists[0]
 }
 
-func (s *Service) pushSpotifyInBackground(reqCtx context.Context, userID, trackID int32) {
+func (s *Service) pushSpotifyInBackground(reqCtx context.Context, trackID int32) {
 	l := logger.FromContext(reqCtx)
 	ctx, cancel := context.WithTimeout(logger.NewContext(l), 5*time.Minute)
 	defer cancel()
@@ -308,13 +319,13 @@ func (s *Service) pushSpotifyInBackground(reqCtx context.Context, userID, trackI
 	if s.spotReadOnly.Load() {
 		return
 	}
-	track, err := s.store.GetTrackForSync(ctx, trackID)
+	track, err := s.store.GetTrackForSync(ctx, SyncUserID, trackID)
 	if err != nil {
 		l.Err(err).Msgf("Loves: Could not read track %d to update Spotify", trackID)
 		return
 	}
 	if track.Loved {
-		err = s.pushSpotifyLove(ctx, userID, *track)
+		err = s.pushSpotifyLove(ctx, *track)
 		// A love that failed for another reason is retried by the sync.
 		if err == nil || errors.Is(err, errNotOnSpotify) {
 			s.spotTried[trackID] = true
@@ -330,7 +341,7 @@ func (s *Service) logSpotifyErr(ctx context.Context, err error, track *db.LovedT
 		return
 	}
 	l := logger.FromContext(ctx)
-	if errors.Is(err, spotify.ErrForbidden) {
+	if errors.Is(err, spotify.ErrNoModifyScope) {
 		if !s.spotReadOnly.Swap(true) {
 			l.Warn().Err(err).Msg("Loves: Spotify refused to change Liked Songs, probably because the refresh token wasn't granted user-library-modify. " +
 				"Koito will only read Liked Songs until it restarts with a token that has that scope.")
@@ -351,7 +362,7 @@ var errNotOnSpotify = errors.New("not found on Spotify")
 // Song back to this love (same title and artist rule, loved tracks first), so
 // the love is marked as from Spotify and unliking it on Spotify unloves it
 // here too. Callers hold s.spotMu.
-func (s *Service) pushSpotifyLove(ctx context.Context, userID int32, track db.LovedTrackForSync) error {
+func (s *Service) pushSpotifyLove(ctx context.Context, track db.LovedTrackForSync) error {
 	found, err := s.findOnSpotify(ctx, track)
 	if err != nil {
 		return err
@@ -360,7 +371,7 @@ func (s *Service) pushSpotifyLove(ctx context.Context, userID int32, track db.Lo
 		return err
 	}
 	logger.FromContext(ctx).Info().Msgf("Loves: Added %s - %s to Spotify Liked Songs", firstArtist(&track), track.Title)
-	return s.store.SetLoveSource(ctx, userID, track.TrackID, SourceSpotify)
+	return s.store.SetLoveSource(ctx, SyncUserID, track.TrackID, SourceSpotify)
 }
 
 // matchesLoved reports whether a Liked Song is the song of a loved track, by
@@ -465,11 +476,11 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 	}
 	res := &SpotifyResult{Liked: len(saved)}
 	alreadyLoved := map[int32]bool{}
-	loved, err := s.store.GetLovedTracksForSync(ctx)
+	loved, err := s.store.GetLovedTracksForSync(ctx, SyncUserID)
 	if err != nil {
 		return nil, fmt.Errorf("SyncSpotify: %w", err)
 	}
-	unloved, err := s.store.GetUnlovedTracks(ctx)
+	unloved, err := s.store.GetUnlovedTracks(ctx, SyncUserID)
 	if err != nil {
 		return nil, fmt.Errorf("SyncSpotify: %w", err)
 	}
@@ -517,7 +528,7 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 			continue
 		}
 		matched[trackID] = true
-		if err := s.store.LoveTrack(ctx, 1, trackID, st.AddedAt, SourceSpotify); err != nil {
+		if err := s.store.LoveTrack(ctx, SyncUserID, trackID, st.AddedAt, SourceSpotify); err != nil {
 			return nil, fmt.Errorf("SyncSpotify: %w", err)
 		}
 		newLoves = append(newLoves, trackID)
@@ -537,7 +548,7 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 		slices.Sort(ids)
 		if len(ids) > 0 {
 			if err := s.removeLiked(ctx, ids); err != nil {
-				if errors.Is(err, spotify.ErrForbidden) {
+				if errors.Is(err, spotify.ErrNoModifyScope) {
 					s.logSpotifyErr(ctx, err, nil, false)
 				} else {
 					l.Warn().Err(err).Msg("Loves: Could not remove songs unloved in Koito from Spotify Liked Songs")
@@ -552,7 +563,7 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 	// Unlikes. An empty list most likely means something went wrong, so
 	// don't treat it as "everything was unliked".
 	if len(saved) > 0 {
-		fromSpotify, err := s.store.GetLovedTrackIDsBySource(ctx, SourceSpotify)
+		fromSpotify, err := s.store.GetLovedTrackIDsBySource(ctx, SyncUserID, SourceSpotify)
 		if err != nil {
 			return nil, fmt.Errorf("SyncSpotify: %w", err)
 		}
@@ -560,11 +571,11 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 			if matched[id] {
 				continue
 			}
-			track, err := s.store.GetTrackForSync(ctx, id)
+			track, err := s.store.GetTrackForSync(ctx, SyncUserID, id)
 			if err != nil {
 				return nil, fmt.Errorf("SyncSpotify: %w", err)
 			}
-			if err := s.store.UnloveTrack(ctx, 1, id); err != nil {
+			if err := s.store.UnloveTrack(ctx, SyncUserID, id); err != nil {
 				return nil, fmt.Errorf("SyncSpotify: %w", err)
 			}
 			res.Unloved++
@@ -585,7 +596,7 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 
 	// Koito loves not in Liked Songs yet.
 	if len(saved) > 0 && !s.spotReadOnly.Load() {
-		fromWeb, err := s.store.GetLovedTrackIDsBySource(ctx, SourceWeb)
+		fromWeb, err := s.store.GetLovedTrackIDsBySource(ctx, SyncUserID, SourceWeb)
 		if err != nil {
 			return nil, fmt.Errorf("SyncSpotify: %w", err)
 		}
@@ -593,11 +604,11 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 			if matched[id] || s.spotTried[id] || s.spotReadOnly.Load() {
 				continue
 			}
-			track, err := s.store.GetTrackForSync(ctx, id)
+			track, err := s.store.GetTrackForSync(ctx, SyncUserID, id)
 			if err != nil {
 				return nil, fmt.Errorf("SyncSpotify: %w", err)
 			}
-			err = s.pushSpotifyLove(ctx, 1, *track)
+			err = s.pushSpotifyLove(ctx, *track)
 			if err == nil {
 				res.Added++
 			}

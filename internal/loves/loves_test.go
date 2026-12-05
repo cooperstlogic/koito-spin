@@ -71,6 +71,7 @@ type fakeSpotify struct {
 	catalog   []spotify.Track // search results, for any query by one of their artists
 	forbidden bool            // refuse changes, like a token without user-library-modify
 	failSaves int             // fail this many saves, like a network error
+	searchForbidden bool      // refuse searches with a 403
 	searches  int
 	changes   []string // "+id" or "-id,id"
 }
@@ -85,6 +86,9 @@ func (f *fakeSpotify) SearchTracks(_ context.Context, artist, _ string) ([]spoti
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.searches++
+	if f.searchForbidden {
+		return nil, fmt.Errorf("%w: GET /search", spotify.ErrForbidden)
+	}
 	var out []spotify.Track
 	for _, t := range f.catalog {
 		for _, a := range t.Artists {
@@ -101,7 +105,7 @@ func (f *fakeSpotify) SaveTracks(_ context.Context, ids ...string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forbidden {
-		return fmt.Errorf("%w: PUT /me/library", spotify.ErrForbidden)
+		return fmt.Errorf("%w: PUT /me/library", spotify.ErrNoModifyScope)
 	}
 	if f.failSaves > 0 {
 		f.failSaves--
@@ -122,7 +126,7 @@ func (f *fakeSpotify) RemoveTracks(_ context.Context, ids ...string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.forbidden {
-		return fmt.Errorf("%w: DELETE /me/library", spotify.ErrForbidden)
+		return fmt.Errorf("%w: DELETE /me/library", spotify.ErrNoModifyScope)
 	}
 	f.changes = append(f.changes, "-"+strings.Join(ids, ","))
 	var kept []spotify.SavedTrack
@@ -177,7 +181,7 @@ func newStore(t *testing.T, titles ...string) (*sqlite.Sqlite, []int32) {
 
 func lovedIDs(t *testing.T, store *sqlite.Sqlite) map[int32]string {
 	t.Helper()
-	items, err := store.GetLovedTracksForSync(context.Background())
+	items, err := store.GetLovedTracksForSync(context.Background(), 1)
 	require.NoError(t, err)
 	out := map[int32]string{}
 	for _, it := range items {
@@ -518,4 +522,64 @@ func TestSpotifyLoveStaysOnItsVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, res.Unloved)
 	assert.Empty(t, lovedIDs(t, store))
+}
+
+func TestSpotifySearchRefusalKeepsWrites(t *testing.T) {
+	ctx := context.Background()
+	store, ids := newStore(t, "One", "Two")
+	spot := &fakeSpotify{
+		searchForbidden: true,
+		catalog:         []spotify.Track{{ID: "sp-1", Title: "One", Artists: []string{"Artist"}}},
+		saved:           []spotify.SavedTrack{{ID: "sp-2", Title: "Two", Artists: []string{"Artist"}}},
+	}
+	svc := loves.NewService(store, nil, spot)
+
+	// A refused search isn't a missing scope: unloving still removes the song.
+	require.NoError(t, svc.Love(ctx, 1, ids[0]))
+	svc.Wait()
+	require.NoError(t, store.LoveTrack(ctx, 1, ids[1], time.Now(), loves.SourceWeb))
+	require.NoError(t, svc.Unlove(ctx, 1, ids[1]))
+	svc.Wait()
+	assert.Equal(t, []string{"-sp-2"}, spot.changeList())
+}
+
+func TestOnlySyncUserLovesSync(t *testing.T) {
+	ctx := context.Background()
+	store, ids := newStore(t, "Mine", "Theirs")
+	require.NoError(t, store.Exec(`INSERT INTO users (username, password) VALUES ('other', 0x123)`))
+	lbz := &fakeLBZ{lookups: map[string]string{
+		"Artist|Mine":   "88888888-8888-8888-8888-888888888888",
+		"Artist|Theirs": "99999999-9999-9999-9999-999999999999",
+	}}
+	spot := &fakeSpotify{
+		catalog: []spotify.Track{{ID: "sp-theirs", Title: "Theirs", Artists: []string{"Artist"}}},
+		saved:   []spotify.SavedTrack{{AddedAt: time.Now().Add(-time.Hour), ID: "sp-mine", Title: "Mine", Artists: []string{"Artist"}}},
+	}
+	svc := loves.NewService(store, lbz, spot)
+
+	// Another user's love isn't sent anywhere.
+	require.NoError(t, svc.Love(ctx, 2, ids[1]))
+	svc.Wait()
+	assert.Empty(t, lbz.sentList())
+	assert.Empty(t, spot.changeList())
+
+	// The sync loves for the sync user only, even when another user loved
+	// the track, and doesn't push the other user's love.
+	require.NoError(t, store.LoveTrack(ctx, 2, ids[0], time.Now(), loves.SourceWeb))
+	res, err := svc.SyncSpotify(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Loved)
+	assert.Zero(t, res.Added)
+	assert.Equal(t, map[int32]string{ids[0]: loves.SourceSpotify}, lovedIDs(t, store))
+	assert.Equal(t, []string{"+88888888-8888-8888-8888-888888888888"}, lbz.sentList())
+
+	// Unliking it on Spotify unloves it for the sync user, not the other one.
+	spot.saved = []spotify.SavedTrack{{ID: "sp-x", Title: "Something Else", Artists: []string{"Nobody"}}}
+	res, err = svc.SyncSpotify(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Unloved)
+	assert.Empty(t, lovedIDs(t, store))
+	other, err := store.GetLovedTracksForSync(ctx, 2)
+	require.NoError(t, err)
+	assert.Len(t, other, 2)
 }

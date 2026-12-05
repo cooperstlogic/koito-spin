@@ -120,8 +120,8 @@ type LovedTrackStore interface {
 	// MarkUnloved records that the user unloved a track in Koito at a given
 	// time. Loving the track again clears it.
 	MarkUnloved(ctx context.Context, userID, trackID int32, at time.Time) error
-	// GetUnlovedTracks returns when each track was last unloved in Koito.
-	GetUnlovedTracks(ctx context.Context) (map[int32]time.Time, error)
+	// GetUnlovedTracks returns when the user last unloved each track in Koito.
+	GetUnlovedTracks(ctx context.Context, userID int32) (map[int32]time.Time, error)
 	// SetLoveSource changes where a love is recorded as coming from. It does
 	// nothing if the track isn't loved.
 	SetLoveSource(ctx context.Context, userID, trackID int32, source string) error
@@ -133,14 +133,15 @@ type LovedTrackStore interface {
 	// most-played one, unless one of them is already loved. Returns
 	// ErrNotFound when nothing matches.
 	MatchTrackForLove(ctx context.Context, artist, title string, recordingMbzID uuid.UUID) (int32, error)
-	// GetLovedTrackIDsBySource returns the IDs of tracks loved from source.
-	GetLovedTrackIDsBySource(ctx context.Context, source string) ([]int32, error)
-	// GetLovedTracksForSync returns every loved track with what's needed to
-	// find it on another service.
-	GetLovedTracksForSync(ctx context.Context) ([]LovedTrackForSync, error)
-	// GetTrackForSync returns one track's sync details, loved or not
-	// (Loved says which).
-	GetTrackForSync(ctx context.Context, trackID int32) (*LovedTrackForSync, error)
+	// GetLovedTrackIDsBySource returns the IDs of the user's tracks loved
+	// from source.
+	GetLovedTrackIDsBySource(ctx context.Context, userID int32, source string) ([]int32, error)
+	// GetLovedTracksForSync returns every track the user loved, with what's
+	// needed to find it on another service.
+	GetLovedTracksForSync(ctx context.Context, userID int32) ([]LovedTrackForSync, error)
+	// GetTrackForSync returns one track's sync details, loved by the user or
+	// not (Loved says which).
+	GetTrackForSync(ctx context.Context, userID, trackID int32) (*LovedTrackForSync, error)
 }
 
 type ExportStore interface {

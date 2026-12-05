@@ -111,4 +111,5 @@ func TestSearchAndChangeLibrary(t *testing.T) {
 	forbid = true
 	err = c.SaveTracks(ctx, "abc")
 	assert.ErrorIs(t, err, ErrForbidden)
+	assert.ErrorIs(t, err, ErrNoModifyScope)
 }

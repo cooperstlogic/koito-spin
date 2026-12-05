@@ -56,9 +56,9 @@ func (s *Sqlite) MarkUnloved(ctx context.Context, userID, trackID int32, at time
 	return nil
 }
 
-func (s *Sqlite) GetUnlovedTracks(ctx context.Context) (map[int32]time.Time, error) {
+func (s *Sqlite) GetUnlovedTracks(ctx context.Context, userID int32) (map[int32]time.Time, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT track_id, MAX(unloved_at) FROM unloved_tracks GROUP BY track_id`)
+		`SELECT track_id, unloved_at FROM unloved_tracks WHERE user_id = ?`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("GetUnlovedTracks: %w", err)
 	}
@@ -190,9 +190,9 @@ func (s *Sqlite) trackLovedAt(ctx context.Context, trackID int32) (int64, error)
 	return lovedAt.Int64, nil
 }
 
-func (s *Sqlite) GetLovedTrackIDsBySource(ctx context.Context, source string) ([]int32, error) {
+func (s *Sqlite) GetLovedTrackIDsBySource(ctx context.Context, userID int32, source string) ([]int32, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT track_id FROM loved_tracks WHERE source = ? ORDER BY track_id`, source)
+		`SELECT track_id FROM loved_tracks WHERE user_id = ? AND source = ? ORDER BY track_id`, userID, source)
 	if err != nil {
 		return nil, fmt.Errorf("GetLovedTrackIDsBySource: %w", err)
 	}
@@ -208,13 +208,13 @@ func (s *Sqlite) GetLovedTrackIDsBySource(ctx context.Context, source string) ([
 	return ids, rows.Err()
 }
 
-func (s *Sqlite) GetLovedTracksForSync(ctx context.Context) ([]db.LovedTrackForSync, error) {
+func (s *Sqlite) GetLovedTracksForSync(ctx context.Context, userID int32) ([]db.LovedTrackForSync, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, t.title, t.musicbrainz_id, MIN(lt.source)
+		SELECT t.id, t.title, t.musicbrainz_id, lt.source
 		FROM loved_tracks lt
 		JOIN tracks_with_title t ON t.id = lt.track_id
-		GROUP BY t.id
-		ORDER BY t.id`)
+		WHERE lt.user_id = ?
+		ORDER BY t.id`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("GetLovedTracksForSync: %w", err)
 	}
@@ -242,14 +242,14 @@ func (s *Sqlite) GetLovedTracksForSync(ctx context.Context) ([]db.LovedTrackForS
 	return items, nil
 }
 
-func (s *Sqlite) GetTrackForSync(ctx context.Context, trackID int32) (*db.LovedTrackForSync, error) {
+func (s *Sqlite) GetTrackForSync(ctx context.Context, userID, trackID int32) (*db.LovedTrackForSync, error) {
 	item := db.LovedTrackForSync{TrackID: trackID}
 	var mbzID sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 		SELECT t.title, t.musicbrainz_id,
-			COALESCE((SELECT MIN(source) FROM loved_tracks WHERE track_id = t.id), ''),
-			EXISTS (SELECT 1 FROM loved_tracks WHERE track_id = t.id)
-		FROM tracks_with_title t WHERE t.id = ?`, trackID).Scan(&item.Title, &mbzID, &item.Source, &item.Loved)
+			COALESCE((SELECT source FROM loved_tracks WHERE user_id = ? AND track_id = t.id), ''),
+			EXISTS (SELECT 1 FROM loved_tracks WHERE user_id = ? AND track_id = t.id)
+		FROM tracks_with_title t WHERE t.id = ?`, userID, userID, trackID).Scan(&item.Title, &mbzID, &item.Source, &item.Loved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("GetTrackForSync: %w", db.ErrNotFound)
 	}
