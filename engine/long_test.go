@@ -1169,6 +1169,32 @@ func TestLovedTracks(t *testing.T) {
 
 	lovedAt := getTrack(1).LovedAt
 	assert.InDelta(t, time.Now().Unix(), lovedAt, 60)
+
+	// Listens and top tracks carry loved_at too.
+	resp, err = http.DefaultClient.Get(host() + "/apis/web/v1/listens?period=all_time&limit=100")
+	require.NoError(t, err)
+	var listens db.PaginatedResponse[models.Listen]
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&listens))
+	require.NotEmpty(t, listens.Items)
+	for _, l := range listens.Items {
+		if l.Track.ID == 1 {
+			assert.Equal(t, lovedAt, l.Track.LovedAt)
+		} else {
+			assert.Zero(t, l.Track.LovedAt)
+		}
+	}
+	resp, err = http.DefaultClient.Get(host() + "/apis/web/v1/top/tracks?period=all_time&limit=100")
+	require.NoError(t, err)
+	var top db.PaginatedResponse[db.RankedItem[models.Track]]
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&top))
+	require.NotEmpty(t, top.Items)
+	for _, item := range top.Items {
+		if item.Item.ID == 1 {
+			assert.Equal(t, lovedAt, item.Item.LovedAt)
+		} else {
+			assert.Zero(t, item.Item.LovedAt)
+		}
+	}
 	loved := getLoved()
 	require.Len(t, loved.Items, 1)
 	assert.EqualValues(t, 1, loved.Items[0].Track.ID)

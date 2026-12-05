@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Heart } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { loveTrack, unloveTrack } from "api/api";
 import { useAppContext } from "~/providers/AppProvider";
 
@@ -13,6 +14,7 @@ interface Props {
 // for visitors it only appears on loved tracks.
 export default function LoveButton({ trackId, lovedAt, size = 24 }: Props) {
   const { user } = useAppContext();
+  const queryClient = useQueryClient();
   const [loved, setLoved] = useState(lovedAt);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -48,6 +50,10 @@ export default function LoveButton({ trackId, lovedAt, size = 24 }: Props) {
     const r = await (loved ? unloveTrack(trackId) : loveTrack(trackId));
     if (r.ok) {
       setLoved(loved ? 0 : Math.floor(Date.now() / 1000));
+      // lists on this page (Last Played, now playing, top tracks) show hearts too
+      for (const key of ["last-listens", "now-playing", "now-last-listen", "top/tracks"]) {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      }
     } else {
       setError("Couldn't save the love. Try again.");
     }
@@ -65,5 +71,34 @@ export default function LoveButton({ trackId, lovedAt, size = 24 }: Props) {
     >
       {heart}
     </button>
+  );
+}
+
+// A small filled heart for lists, shown only when the track is loved.
+// className replaces the default left margin.
+export function LovedHeart({
+  lovedAt,
+  size = 12,
+  className = "ml-1.5",
+}: {
+  lovedAt?: number;
+  size?: number;
+  className?: string;
+}) {
+  if (!lovedAt) return null;
+  const label = `Loved on ${new Date(lovedAt * 1000).toLocaleDateString()}`;
+  return (
+    <span
+      title={label}
+      role="img"
+      aria-label={label}
+      className={`inline-flex align-middle ${className}`}
+    >
+      <Heart
+        size={size}
+        aria-hidden
+        className="fill-(--color-primary) stroke-(--color-primary)"
+      />
+    </span>
   );
 }

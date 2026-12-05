@@ -92,12 +92,9 @@ func (s *Sqlite) getTrackByID(ctx context.Context, id int32) (*models.Track, err
 		) WHERE track_id = ?`, id).Scan(&rank)
 	track.AllTimeRank = rank
 
-	var lovedAt sql.NullInt64
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT MIN(loved_at) FROM loved_tracks WHERE track_id = ?`, id).Scan(&lovedAt); err != nil {
-		return nil, fmt.Errorf("getTrackByID: loved: %w", err)
+	if track.LovedAt, err = s.trackLovedAt(ctx, id); err != nil {
+		return nil, fmt.Errorf("getTrackByID: %w", err)
 	}
-	track.LovedAt = lovedAt.Int64
 
 	return &track, nil
 }
@@ -496,7 +493,8 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 				ORDER BY listen_count DESC, track_id
 				LIMIT ? OFFSET ?
 			)
-			SELECT r.track_id, twt.title, twt.musicbrainz_id, twt.release_id, rls.image, r.listen_count, r.rank, r.total_count
+			SELECT r.track_id, twt.title, twt.musicbrainz_id, twt.release_id, rls.image, r.listen_count, r.rank, r.total_count,
+				COALESCE((SELECT MIN(lt.loved_at) FROM loved_tracks lt WHERE lt.track_id = r.track_id), 0)
 			FROM RankedTracks r
 			JOIN tracks_with_title twt ON twt.id = r.track_id
 			JOIN releases rls ON twt.release_id = rls.id
@@ -521,7 +519,8 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 				ORDER BY listen_count DESC, track_id
 				LIMIT ? OFFSET ?
 			)
-			SELECT r.track_id, twt.title, twt.musicbrainz_id, twt.release_id, rls.image, r.listen_count, r.rank, r.total_count
+			SELECT r.track_id, twt.title, twt.musicbrainz_id, twt.release_id, rls.image, r.listen_count, r.rank, r.total_count,
+				COALESCE((SELECT MIN(lt.loved_at) FROM loved_tracks lt WHERE lt.track_id = r.track_id), 0)
 			FROM RankedTracks r
 			JOIN tracks_with_title twt ON twt.id = r.track_id
 			JOIN releases rls ON twt.release_id = rls.id
@@ -545,7 +544,8 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 				ORDER BY listen_count DESC, track_id
 				LIMIT ? OFFSET ?
 			)
-			SELECT r.track_id, twt.title, twt.musicbrainz_id, twt.release_id, rls.image, r.listen_count, r.rank, r.total_count
+			SELECT r.track_id, twt.title, twt.musicbrainz_id, twt.release_id, rls.image, r.listen_count, r.rank, r.total_count,
+				COALESCE((SELECT MIN(lt.loved_at) FROM loved_tracks lt WHERE lt.track_id = r.track_id), 0)
 			FROM RankedTracks r
 			JOIN tracks_with_title twt ON twt.id = r.track_id
 			JOIN releases rls ON twt.release_id = rls.id
@@ -569,7 +569,7 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 		var item db.RankedItem[*models.Track]
 
 		// Scan totalCount directly alongside the row data
-		if err := rows.Scan(&t.ID, &t.Title, &mbzID, &t.AlbumID, &image, &t.ListenCount, &item.Rank, &totalCount); err != nil {
+		if err := rows.Scan(&t.ID, &t.Title, &mbzID, &t.AlbumID, &image, &t.ListenCount, &item.Rank, &totalCount, &t.LovedAt); err != nil {
 			return nil, err
 		}
 
