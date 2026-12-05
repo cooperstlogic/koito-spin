@@ -117,6 +117,9 @@ type LovedTrackStore interface {
 	// earlier time and the original source.
 	LoveTrack(ctx context.Context, userID, trackID int32, lovedAt time.Time, source string) error
 	UnloveTrack(ctx context.Context, userID, trackID int32) error
+	// SetLoveSource changes where a love is recorded as coming from. It does
+	// nothing if the track isn't loved.
+	SetLoveSource(ctx context.Context, userID, trackID int32, source string) error
 	// GetLovedTracksPaginated lists loved tracks, most recently loved first.
 	GetLovedTracksPaginated(ctx context.Context, opts GetItemsOpts) (*PaginatedResponse[*models.LovedTrack], error)
 	// MatchTrackForLove finds the track a love by artist and title (and

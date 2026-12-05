@@ -42,6 +42,14 @@ func (s *Sqlite) UnloveTrack(ctx context.Context, userID, trackID int32) error {
 	return nil
 }
 
+func (s *Sqlite) SetLoveSource(ctx context.Context, userID, trackID int32, source string) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE loved_tracks SET source = ? WHERE user_id = ? AND track_id = ?`, source, userID, trackID); err != nil {
+		return fmt.Errorf("SetLoveSource: %w", err)
+	}
+	return nil
+}
+
 func (s *Sqlite) GetLovedTracksPaginated(ctx context.Context, opts db.GetItemsOpts) (*db.PaginatedResponse[*models.LovedTrack], error) {
 	if opts.Limit == 0 {
 		opts.Limit = defaultItemsPerPage

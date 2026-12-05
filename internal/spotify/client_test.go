@@ -70,3 +70,45 @@ func TestSavedTracksBadRefreshToken(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid_grant")
 }
+
+func TestSearchAndChangeLibrary(t *testing.T) {
+	var changes []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+	})
+	mux.HandleFunc("/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, `track:"Say Its Name" artist:"Ana"`, r.URL.Query().Get("q"))
+		assert.Equal(t, "track", r.URL.Query().Get("type"))
+		assert.Equal(t, "10", r.URL.Query().Get("limit"))
+		fmt.Fprint(w, `{"tracks":{"items":[{"id":"abc","name":"Say It's Name","artists":[{"name":"Ana"},{"name":"Bo"}]}]}}`)
+	})
+	forbid := false
+	mux.HandleFunc("/v1/me/library", func(w http.ResponseWriter, r *http.Request) {
+		if forbid {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":{"status":403,"message":"Insufficient client scope"}}`)
+			return
+		}
+		changes = append(changes, r.Method+" "+r.URL.Query().Get("uris"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := NewClient("id", "secret", "refresh")
+	c.apiURL = srv.URL + "/v1"
+	c.tokenURL = srv.URL + "/token"
+	ctx := context.Background()
+
+	found, err := c.SearchTracks(ctx, "Ana", `Say "Its" Name`)
+	require.NoError(t, err)
+	assert.Equal(t, []Track{{ID: "abc", Title: "Say It's Name", Artists: []string{"Ana", "Bo"}}}, found)
+
+	require.NoError(t, c.SaveTracks(ctx, "abc"))
+	require.NoError(t, c.RemoveTracks(ctx, "abc", "def"))
+	require.NoError(t, c.RemoveTracks(ctx))
+	assert.Equal(t, []string{"PUT spotify:track:abc", "DELETE spotify:track:abc,spotify:track:def"}, changes)
+
+	forbid = true
+	err = c.SaveTracks(ctx, "abc")
+	assert.ErrorIs(t, err, ErrForbidden)
+}

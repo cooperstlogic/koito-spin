@@ -2,6 +2,9 @@ package loves_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,10 +64,72 @@ func (f *fakeLBZ) sentList() []string {
 	return append([]string{}, f.sent...)
 }
 
-type fakeSpotify struct{ saved []spotify.SavedTrack }
+type fakeSpotify struct {
+	mu        sync.Mutex
+	saved     []spotify.SavedTrack
+	catalog   []spotify.Track // search results, for any query by one of their artists
+	forbidden bool            // refuse changes, like a token without user-library-modify
+	searches  int
+	changes   []string // "+id" or "-id,id"
+}
 
 func (f *fakeSpotify) SavedTracks(context.Context) ([]spotify.SavedTrack, error) {
-	return f.saved, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]spotify.SavedTrack{}, f.saved...), nil
+}
+
+func (f *fakeSpotify) SearchTracks(_ context.Context, artist, _ string) ([]spotify.Track, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.searches++
+	var out []spotify.Track
+	for _, t := range f.catalog {
+		for _, a := range t.Artists {
+			if strings.EqualFold(a, artist) {
+				out = append(out, t)
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSpotify) SaveTracks(_ context.Context, ids ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.forbidden {
+		return fmt.Errorf("%w: PUT /me/library", spotify.ErrForbidden)
+	}
+	f.changes = append(f.changes, "+"+strings.Join(ids, ","))
+	for _, id := range ids {
+		for _, t := range f.catalog {
+			if t.ID == id {
+				f.saved = append([]spotify.SavedTrack{{AddedAt: time.Now(), ID: id, Title: t.Title, Artists: t.Artists}}, f.saved...)
+			}
+		}
+	}
+	return nil
+}
+
+func (f *fakeSpotify) RemoveTracks(_ context.Context, ids ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changes = append(f.changes, "-"+strings.Join(ids, ","))
+	var kept []spotify.SavedTrack
+	for _, st := range f.saved {
+		if !slices.Contains(ids, st.ID) {
+			kept = append(kept, st)
+		}
+	}
+	f.saved = kept
+	return nil
+}
+
+func (f *fakeSpotify) changeList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.changes...)
 }
 
 func lbLove(mbid, msid, artist, title string) lbzfeedback.Love {
@@ -218,4 +283,103 @@ func TestSyncSpotify(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, res.Unloved)
 	assert.Len(t, lovedIDs(t, store), 2)
+}
+
+func TestLoveAndUnlovePushToSpotify(t *testing.T) {
+	ctx := context.Background()
+	store, ids := newStore(t, "Song", "Liked Twice")
+	spot := &fakeSpotify{
+		catalog: []spotify.Track{
+			{ID: "sp-live", Title: "Song (Live)", Artists: []string{"Artist"}},
+			{ID: "sp-song", Title: "Song", Artists: []string{"Artist", "Guest"}},
+		},
+		saved: []spotify.SavedTrack{
+			{ID: "sp-twice-1", Title: "Liked Twice", Artists: []string{"Artist"}},
+			{ID: "sp-other", Title: "Liked Twice", Artists: []string{"Someone Else"}},
+			{ID: "sp-twice-2", Title: "Liked Twice - 2011 Remaster", Artists: []string{"Guest", "Artist"}},
+		},
+	}
+	svc := loves.NewService(store, nil, spot)
+
+	// A heart in Koito adds the matching song (not the live one) to Liked
+	// Songs, and the love is then Spotify's, so unliking there unloves it.
+	require.NoError(t, svc.Love(ctx, 1, ids[0]))
+	waitFor(t, func() bool { return lovedIDs(t, store)[ids[0]] == loves.SourceSpotify })
+	assert.Equal(t, []string{"+sp-song"}, spot.changeList())
+
+	// Unloving in Koito removes it from Liked Songs.
+	require.NoError(t, svc.Unlove(ctx, 1, ids[0]))
+	waitFor(t, func() bool { return len(spot.changeList()) == 2 })
+	assert.Equal(t, "-sp-song", spot.changeList()[1])
+
+	// Whatever the love's source, unloving removes every Liked Song with that
+	// title by one of the track's artists.
+	require.NoError(t, store.LoveTrack(ctx, 1, ids[1], time.Now(), loves.SourceLastFM))
+	require.NoError(t, svc.Unlove(ctx, 1, ids[1]))
+	waitFor(t, func() bool { return len(spot.changeList()) == 3 })
+	assert.Equal(t, "-sp-twice-1,sp-twice-2", spot.changeList()[2])
+	saved, _ := spot.SavedTracks(ctx)
+	require.Len(t, saved, 1)
+	assert.Equal(t, "sp-other", saved[0].ID)
+}
+
+func TestSyncSpotifyAddsKoitoLoves(t *testing.T) {
+	ctx := context.Background()
+	store, ids := newStore(t, "Catch Up", "Not On Spotify", "From Last.fm")
+	for _, id := range ids[:2] {
+		require.NoError(t, store.LoveTrack(ctx, 1, id, time.Unix(1700000000, 0), loves.SourceWeb))
+	}
+	require.NoError(t, store.LoveTrack(ctx, 1, ids[2], time.Unix(1700000000, 0), loves.SourceLastFM))
+	spot := &fakeSpotify{
+		catalog: []spotify.Track{
+			{ID: "sp-catch", Title: "Catch Up", Artists: []string{"Artist"}},
+			{ID: "sp-lastfm", Title: "From Last.fm", Artists: []string{"Artist"}},
+		},
+		saved: []spotify.SavedTrack{{ID: "sp-x", Title: "Something Else", Artists: []string{"Nobody"}}},
+	}
+	svc := loves.NewService(store, nil, spot)
+
+	res, err := svc.SyncSpotify(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Added)
+	// Last.fm loves aren't added to Liked Songs.
+	assert.Equal(t, []string{"+sp-catch"}, spot.changeList())
+	assert.Equal(t, map[int32]string{
+		ids[0]: loves.SourceSpotify, ids[1]: loves.SourceWeb, ids[2]: loves.SourceLastFM,
+	}, lovedIDs(t, store))
+
+	// Nothing is retried in the same run of Koito.
+	searches := spot.searches
+	res, err = svc.SyncSpotify(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, res.Added)
+	assert.Equal(t, searches, spot.searches)
+	assert.Len(t, spot.changeList(), 1)
+}
+
+func TestSpotifyWithoutModifyScope(t *testing.T) {
+	ctx := context.Background()
+	store, ids := newStore(t, "One", "Two")
+	for _, id := range ids {
+		require.NoError(t, store.LoveTrack(ctx, 1, id, time.Unix(1700000000, 0), loves.SourceWeb))
+	}
+	spot := &fakeSpotify{
+		forbidden: true,
+		catalog: []spotify.Track{
+			{ID: "sp-1", Title: "One", Artists: []string{"Artist"}},
+			{ID: "sp-2", Title: "Two", Artists: []string{"Artist"}},
+		},
+		saved: []spotify.SavedTrack{{ID: "sp-x", Title: "Something Else", Artists: []string{"Nobody"}}},
+	}
+	svc := loves.NewService(store, nil, spot)
+
+	// The first refusal stops Koito from trying to change Liked Songs.
+	_, err := svc.SyncSpotify(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, spot.searches)
+	_, err = svc.SyncSpotify(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, spot.searches)
+	assert.Empty(t, spot.changeList())
+	assert.Equal(t, map[int32]string{ids[0]: loves.SourceWeb, ids[1]: loves.SourceWeb}, lovedIDs(t, store))
 }

@@ -1,11 +1,13 @@
-// Package spotify reads a user's Liked Songs from the Spotify Web API. It
-// authenticates with an app's client ID and secret and a refresh token the
-// user granted with the user-library-read scope.
+// Package spotify reads and changes a user's Liked Songs through the Spotify
+// Web API. It authenticates with an app's client ID and secret and a refresh
+// token the user granted with the user-library-read scope (and
+// user-library-modify to change Liked Songs).
 package spotify
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,9 +23,14 @@ const (
 	defaultTokenURL = "https://accounts.spotify.com/api/token"
 )
 
+// ErrForbidden is returned when Spotify refuses a request, usually because
+// the refresh token wasn't granted the scope it needs.
+var ErrForbidden = errors.New("spotify: forbidden")
+
 // SavedTrack is one of the user's Liked Songs.
 type SavedTrack struct {
 	AddedAt time.Time
+	ID      string // Spotify track ID
 	Title   string
 	Artists []string // as Spotify credits them, lead artist first
 	Album   string
@@ -51,6 +58,32 @@ func NewClient(clientID, secret, refreshToken string) *Client {
 	}
 }
 
+// Track is a track found by SearchTracks.
+type Track struct {
+	ID      string
+	Title   string
+	Artists []string
+}
+
+type apiTrack struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Artists []struct {
+		Name string `json:"name"`
+	} `json:"artists"`
+	Album struct {
+		Name string `json:"name"`
+	} `json:"album"`
+}
+
+func (t *apiTrack) artists() []string {
+	var out []string
+	for _, a := range t.Artists {
+		out = append(out, a.Name)
+	}
+	return out
+}
+
 // SavedTracks returns all of the user's Liked Songs, most recently liked
 // first. It fails rather than return a partial list.
 func (c *Client) SavedTracks(ctx context.Context) ([]SavedTrack, error) {
@@ -60,44 +93,92 @@ func (c *Client) SavedTracks(ctx context.Context) ([]SavedTrack, error) {
 		var page struct {
 			Items []struct {
 				AddedAt time.Time `json:"added_at"`
-				Track   *struct {
-					Name    string `json:"name"`
-					Artists []struct {
-						Name string `json:"name"`
-					} `json:"artists"`
-					Album struct {
-						Name string `json:"name"`
-					} `json:"album"`
-				} `json:"track"`
+				Track   *apiTrack `json:"track"`
 			} `json:"items"`
 			Next  string `json:"next"`
 			Total int    `json:"total"`
 		}
-		if err := c.get(ctx, next, &page); err != nil {
+		if err := c.do(ctx, http.MethodGet, next, &page); err != nil {
 			return nil, fmt.Errorf("SavedTracks: %w", err)
 		}
 		for _, item := range page.Items {
 			if item.Track == nil || item.Track.Name == "" || len(item.Track.Artists) == 0 {
 				continue
 			}
-			st := SavedTrack{AddedAt: item.AddedAt, Title: item.Track.Name, Album: item.Track.Album.Name}
-			for _, a := range item.Track.Artists {
-				st.Artists = append(st.Artists, a.Name)
-			}
-			all = append(all, st)
+			all = append(all, SavedTrack{
+				AddedAt: item.AddedAt, ID: item.Track.ID, Title: item.Track.Name,
+				Artists: item.Track.artists(), Album: item.Track.Album.Name,
+			})
 		}
 		next = page.Next
 	}
 	return all, nil
 }
 
-func (c *Client) get(ctx context.Context, u string, out any) error {
+// SearchTracks searches Spotify's catalog for a track by artist and title,
+// returning at most 10 results, best first.
+func (c *Client) SearchTracks(ctx context.Context, artist, title string) ([]Track, error) {
+	q := url.Values{
+		"q":     {fmt.Sprintf("track:%s artist:%s", quote(title), quote(artist))},
+		"type":  {"track"},
+		"limit": {"10"},
+	}
+	var res struct {
+		Tracks struct {
+			Items []apiTrack `json:"items"`
+		} `json:"tracks"`
+	}
+	if err := c.do(ctx, http.MethodGet, c.apiURL+"/search?"+q.Encode(), &res); err != nil {
+		return nil, fmt.Errorf("SearchTracks: %w", err)
+	}
+	var out []Track
+	for _, t := range res.Tracks.Items {
+		if t.ID != "" {
+			out = append(out, Track{ID: t.ID, Title: t.Name, Artists: t.artists()})
+		}
+	}
+	return out, nil
+}
+
+func quote(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, "") + `"`
+}
+
+// SaveTracks adds tracks (by Spotify ID) to the user's Liked Songs. It needs
+// the user-library-modify scope.
+func (c *Client) SaveTracks(ctx context.Context, ids ...string) error {
+	return c.changeLibrary(ctx, http.MethodPut, ids)
+}
+
+// RemoveTracks removes tracks (by Spotify ID) from the user's Liked Songs.
+// It needs the user-library-modify scope.
+func (c *Client) RemoveTracks(ctx context.Context, ids ...string) error {
+	return c.changeLibrary(ctx, http.MethodDelete, ids)
+}
+
+func (c *Client) changeLibrary(ctx context.Context, method string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	uris := make([]string, len(ids))
+	for i, id := range ids {
+		uris[i] = "spotify:track:" + id
+	}
+	u := c.apiURL + "/me/library?" + url.Values{"uris": {strings.Join(uris, ",")}}.Encode()
+	if err := c.do(ctx, method, u, nil); err != nil {
+		return fmt.Errorf("%s /me/library: %w", method, err)
+	}
+	return nil
+}
+
+// do sends a request and decodes the JSON response into out, if out isn't nil.
+func (c *Client) do(ctx context.Context, method, u string, out any) error {
 	for attempt := 0; ; attempt++ {
 		token, err := c.token(ctx)
 		if err != nil {
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req, err := http.NewRequestWithContext(ctx, method, u, nil)
 		if err != nil {
 			return err
 		}
@@ -132,8 +213,13 @@ func (c *Client) get(ctx context.Context, u string, out any) error {
 			c.accessToken = ""
 			c.mu.Unlock()
 			continue
+		case resp.StatusCode == http.StatusForbidden:
+			return fmt.Errorf("%w: %s %s: %s", ErrForbidden, method, strings.SplitN(u, "?", 2)[0], strings.TrimSpace(string(data)))
 		case resp.StatusCode < 200 || resp.StatusCode > 299:
-			return fmt.Errorf("GET %s: %s: %s", strings.SplitN(u, "?", 2)[0], resp.Status, strings.TrimSpace(string(data)))
+			return fmt.Errorf("%s %s: %s: %s", method, strings.SplitN(u, "?", 2)[0], resp.Status, strings.TrimSpace(string(data)))
+		}
+		if out == nil || len(data) == 0 {
+			return nil
 		}
 		return json.Unmarshal(data, out)
 	}
