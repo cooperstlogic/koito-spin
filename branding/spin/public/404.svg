@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 200" role="img" aria-label="A broken record">
+  <defs>
+    <g id="disc">
+      <circle cx="100" cy="100" r="91" fill="#161616" stroke="#4a4a4a" stroke-width="3"/>
+      <g fill="none" stroke="#2e2e2e" stroke-width="1.5">
+        <circle cx="100" cy="100" r="78"/>
+        <circle cx="100" cy="100" r="67"/>
+        <circle cx="100" cy="100" r="56"/>
+        <circle cx="100" cy="100" r="46"/>
+      </g>
+      <path d="M100 100 L100 12 A88 88 0 0 1 162.2 37.8 Z" fill="#fff" opacity="0.12"/>
+      <path d="M100 100 L100 188 A88 88 0 0 1 37.8 162.2 Z" fill="#fff" opacity="0.07"/>
+      <circle cx="100" cy="100" r="36" fill="#e8743b"/>
+      <text x="100" y="94" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="19" font-weight="800" fill="#161616">404</text>
+      <circle cx="100" cy="100" r="3.5" fill="#161616"/>
+    </g>
+    <polygon id="shard" points="137.1,80.3 149.7,66.5 166.8,66 181.4,47.2 196.5,37.4 214.6,90 205.1,146.8 188.6,139.5 175,121.5 153.8,121.7 140.6,110.9 141.8,95.6"/>
+    <mask id="rest">
+      <rect x="0" y="0" width="216" height="200" fill="#fff"/>
+      <use href="#shard" fill="#000"/>
+    </mask>
+    <clipPath id="piece"><use href="#shard"/></clipPath>
+  </defs>
+  <use href="#disc" mask="url(#rest)"/>
+  <g transform="translate(9 5) rotate(9 170 95)">
+    <use href="#disc" clip-path="url(#piece)"/>
+  </g>
+</svg>

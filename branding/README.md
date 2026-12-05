@@ -19,6 +19,7 @@ branding/<name>/
     favicon.svg  favicon.ico  favicon-96x96.png
     apple-touch-icon.png  web-app-manifest-192x192.png  web-app-manifest-512x512.png
     record.svg        optional: the spinning record on /now (default: client/public/record.svg)
+    404.svg           optional: the image on the 404 page (default: client/public/yuu.jpg)
     site.webmanifest  optional: your own manifest (its name is still set from SITE_TITLE)
 ```
 

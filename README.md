@@ -9,7 +9,7 @@ Koito is a very good scrobbler and listening-stats site, but upstream has been q
 
 ## What's different from Koito v0.3.2
 
-- **Rebrandable at build time.** `SITE_TITLE`, `SOURCE_URL` and `BRANDING` build args set the name in titles and the web app manifest, the footer and About credit ("*name* · a fork of Koito"), the source links, and the icons. With none set, the build is plain Koito, byte for byte. See [`branding/README.md`](branding/README.md).
+- **Rebrandable at build time.** `SITE_TITLE`, `SOURCE_URL` and `BRANDING` build args set the name in titles and the web app manifest, the footer and About credit ("*name* · a fork of Koito"), the source links, the icons and the 404 page image. With none set, the build is plain Koito, byte for byte. See [`branding/README.md`](branding/README.md).
 - **Now playing stays current.** The home page polls now playing every 15 s and recent listens every 30 s (paused while the tab is hidden), instead of only on page load.
 - **`/now` page.** A full-screen now playing view for a phone or a spare screen: cover art with a record that spins while something plays, "last played" when idle, and a screen wake lock. It's linked from the sidebar and from the now playing row.
 - **Track lengths for imports.** Imports without track lengths (Last.fm, Maloja) left plays counting as 0 minutes listened. Three fixes, each filling what the one before left:
@@ -27,7 +27,7 @@ Koito is a very good scrobbler and listening-stats site, but upstream has been q
   - Each love records its source (`lastfm`, `web`, `spotify`; empty for loves from before spin.11).
 - **Last.fm loved tracks import.** A lastfm.ghan.nl `lovedtracks` JSON export in the import folder loves the matching tracks, with their Last.fm love times. A love matches by recording MBID or by artist and title (ignoring case); when several tracks match, such as the album and compilation versions, it goes to the most played one. Loves only attach to tracks that already have listens, so import the history first (in the same batch is fine: loved tracks files go last). Tracks with no match are logged and skipped.
 - **Clearer period selector.** The selected period (day, week, month, year or all time) is underlined in the primary color and the others are dimmed, and screen readers hear which one is selected.
-- **Smaller fixes.** The update check compares against the base version, so a fork build like `v0.3.2-spin.3` isn't flagged as older than upstream's `v0.3.2`; sidebar labels no longer wrap.
+- **Smaller fixes.** The update check compares against the base version, so a fork build like `v0.3.2-spin.3` isn't flagged as older than upstream's `v0.3.2`; sidebar labels no longer wrap; the 404 page image loads on nested paths such as `/chart/top/x`.
 - **Security and dependency updates.** Go modules with reachable known vulnerabilities are updated, CodeQL alerts are fixed (bounded request numbers, `Secure` cookie, workflow permissions), client dependencies are bumped, and Dependabot watches for new ones.
 - **spin's branding** lives in [`branding/spin/`](branding/spin/) and is only used when built with `BRANDING=spin`.
 
