@@ -617,12 +617,14 @@ func (s *Sqlite) MergeTracks(ctx context.Context, fromId, toId int32) error {
 		return fmt.Errorf("MergeTracks: redirect listens: %w", err)
 	}
 
-	// move loves; when both tracks are loved, keep the earlier time. The
-	// "from" track's own rows go with it when it is deleted below.
+	// move loves; when both tracks are loved, keep the earlier love, with its
+	// source. The "from" track's own rows go with it when it is deleted below.
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO loved_tracks (user_id, track_id, loved_at, source)
 		SELECT user_id, ?, loved_at, source FROM loved_tracks WHERE track_id = ?
-		ON CONFLICT (user_id, track_id) DO UPDATE SET loved_at = MIN(loved_at, excluded.loved_at)`,
+		ON CONFLICT (user_id, track_id) DO UPDATE SET
+			source = CASE WHEN excluded.loved_at < loved_at THEN excluded.source ELSE source END,
+			loved_at = MIN(loved_at, excluded.loved_at)`,
 		toId, fromId); err != nil {
 		return fmt.Errorf("MergeTracks: move loves: %w", err)
 	}
@@ -653,6 +655,20 @@ func (s *Sqlite) MergeTracks(ctx context.Context, fromId, toId int32) error {
 				`INSERT OR IGNORE INTO artist_releases (artist_id, release_id, is_primary) VALUES (?,?,0)`,
 				aid, toRelease); err != nil {
 				return fmt.Errorf("MergeTracks: associate artist to release: %w", err)
+			}
+		}
+
+		// If the "from" album has no listens left, the cleanup below deletes
+		// it: its loves move to the album the track was merged into.
+		var left int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM listens l JOIN tracks t ON l.track_id = t.id
+				WHERE t.release_id = ?)`, fromRelease).Scan(&left); err != nil {
+			return fmt.Errorf("MergeTracks: check album: %w", err)
+		}
+		if left == 0 && fromRelease != 0 && toRelease != 0 {
+			if err := moveAlbumLoves(ctx, tx, fromRelease, toRelease); err != nil {
+				return fmt.Errorf("MergeTracks: album %w", err)
 			}
 		}
 	}

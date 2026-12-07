@@ -111,6 +111,10 @@ func (s *Sqlite) getAlbumByID(ctx context.Context, id int32) (*models.Album, err
 		) WHERE release_id = ?`, id).Scan(&rank)
 	ret.AllTimeRank = rank
 
+	if ret.LovedAt, err = s.albumLovedAt(ctx, id); err != nil {
+		return nil, fmt.Errorf("getAlbumByID: %w", err)
+	}
+
 	return &ret, nil
 }
 
@@ -428,7 +432,8 @@ func (s *Sqlite) GetTopAlbumsPaginated(ctx context.Context, opts db.GetItemsOpts
 				ORDER BY listen_count DESC, release_id
 				LIMIT ? OFFSET ?
 			)
-			SELECT r.release_id, rwt.title, rwt.musicbrainz_id, rwt.image, rwt.various_artists, r.listen_count, r.rank, r.total_count
+			SELECT r.release_id, rwt.title, rwt.musicbrainz_id, rwt.image, rwt.various_artists, r.listen_count, r.rank, r.total_count,
+				COALESCE((SELECT MIN(la.loved_at) FROM loved_albums la WHERE la.release_id = r.release_id), 0)
 			FROM RankedAlbums r
 			JOIN releases_with_title rwt ON rwt.id = r.release_id
 			ORDER BY r.rank, r.release_id`
@@ -451,7 +456,8 @@ func (s *Sqlite) GetTopAlbumsPaginated(ctx context.Context, opts db.GetItemsOpts
 				ORDER BY listen_count DESC, release_id
 				LIMIT ? OFFSET ?
 			)
-			SELECT r.release_id, rwt.title, rwt.musicbrainz_id, rwt.image, rwt.various_artists, r.listen_count, r.rank, r.total_count
+			SELECT r.release_id, rwt.title, rwt.musicbrainz_id, rwt.image, rwt.various_artists, r.listen_count, r.rank, r.total_count,
+				COALESCE((SELECT MIN(la.loved_at) FROM loved_albums la WHERE la.release_id = r.release_id), 0)
 			FROM RankedAlbums r
 			JOIN releases_with_title rwt ON rwt.id = r.release_id
 			ORDER BY r.rank, r.release_id`
@@ -473,7 +479,7 @@ func (s *Sqlite) GetTopAlbumsPaginated(ctx context.Context, opts db.GetItemsOpts
 		var variousArtists int
 		var item db.RankedItem[*models.Album]
 
-		if err := rows.Scan(&a.ID, &a.Title, &mbzID, &image, &variousArtists, &a.ListenCount, &item.Rank, &totalCount); err != nil {
+		if err := rows.Scan(&a.ID, &a.Title, &mbzID, &image, &variousArtists, &a.ListenCount, &item.Rank, &totalCount, &a.LovedAt); err != nil {
 			return nil, err
 		}
 
@@ -579,6 +585,10 @@ func (s *Sqlite) MergeAlbums(ctx context.Context, fromId, toId int32, replaceIma
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE tracks SET release_id = ? WHERE release_id = ?`, toId, fromId); err != nil {
 		return fmt.Errorf("MergeAlbums: move tracks: %w", err)
+	}
+
+	if err := moveAlbumLoves(ctx, tx, fromId, toId); err != nil {
+		return fmt.Errorf("MergeAlbums: %w", err)
 	}
 
 	for _, artist := range fromArtists {

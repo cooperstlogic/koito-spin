@@ -1218,3 +1218,129 @@ func TestLovedTracks(t *testing.T) {
 
 	truncateTestData(t)
 }
+
+func TestLovedAlbums(t *testing.T) {
+	truncateTestData(t)
+	t.Run("Submit Listens", doSubmitListens)
+
+	getLoved := func() db.PaginatedResponse[models.LovedAlbum] {
+		resp, err := http.DefaultClient.Get(host() + "/apis/web/v1/loved/albums")
+		require.NoError(t, err)
+		require.Equal(t, 200, resp.StatusCode)
+		var loved db.PaginatedResponse[models.LovedAlbum]
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&loved))
+		return loved
+	}
+	getAlbum := func(id int) models.Album {
+		resp, err := http.DefaultClient.Get(host() + "/apis/web/v1/album/" + strconv.Itoa(id))
+		require.NoError(t, err)
+		require.Equal(t, 200, resp.StatusCode)
+		var album models.Album
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&album))
+		return album
+	}
+
+	// Loving needs a login.
+	req, err := http.NewRequest("PUT", host()+"/apis/web/v1/album/1/love", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	assert.Equal(t, 401, resp.StatusCode)
+
+	assert.Empty(t, getLoved().Items)
+	assert.Zero(t, getAlbum(1).LovedAt)
+
+	resp, err = makeAuthRequest(t, session, "PUT", "/apis/web/v1/album/1/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	resp, err = makeAuthRequest(t, session, "PUT", "/apis/web/v1/album/999999/love", nil)
+	require.NoError(t, err)
+	assert.Equal(t, 404, resp.StatusCode)
+
+	lovedAt := getAlbum(1).LovedAt
+	assert.InDelta(t, time.Now().Unix(), lovedAt, 60)
+
+	// Loving again keeps the first time.
+	resp, err = makeAuthRequest(t, session, "PUT", "/apis/web/v1/album/1/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	assert.Equal(t, lovedAt, getAlbum(1).LovedAt)
+
+	// Top albums carry loved_at too.
+	resp, err = http.DefaultClient.Get(host() + "/apis/web/v1/top/albums?period=all_time&limit=100")
+	require.NoError(t, err)
+	var top db.PaginatedResponse[db.RankedItem[models.Album]]
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&top))
+	require.NotEmpty(t, top.Items)
+	for _, item := range top.Items {
+		if item.Item.ID == 1 {
+			assert.Equal(t, lovedAt, item.Item.LovedAt)
+		} else {
+			assert.Zero(t, item.Item.LovedAt)
+		}
+	}
+	loved := getLoved()
+	require.Len(t, loved.Items, 1)
+	assert.EqualValues(t, 1, loved.Items[0].Album.ID)
+	assert.NotEmpty(t, loved.Items[0].Album.Artists)
+	assert.Positive(t, loved.Items[0].ListenCount)
+	assert.Equal(t, lovedAt, loved.Items[0].LovedAt)
+
+	// Merging moves the love to the surviving album. With both loved, the
+	// earlier love wins, source included.
+	ctx := context.Background()
+	require.NoError(t, store.LoveAlbum(ctx, 1, 2, time.Unix(lovedAt+100, 0), "spotify"))
+	resp, err = makeAuthRequest(t, session, "POST", "/apis/web/v1/album/2/merge", strings.NewReader(`{"merge_from_id":1}`))
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	assert.Equal(t, lovedAt, getAlbum(2).LovedAt)
+	count, err := store.Count(`SELECT COUNT(*) FROM loved_albums WHERE release_id = 2 AND source = 'web'`)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	loved = getLoved()
+	require.Len(t, loved.Items, 1)
+	assert.EqualValues(t, 2, loved.Items[0].Album.ID)
+	assert.EqualValues(t, 1, loved.TotalCount)
+
+	// Unloving is remembered until the album is loved again.
+	unloved := func(albumID int) bool {
+		exists, err := store.RowExists(`SELECT EXISTS (SELECT 1 FROM unloved_albums WHERE release_id = ?)`, albumID)
+		require.NoError(t, err)
+		return exists
+	}
+	resp, err = makeAuthRequest(t, session, "DELETE", "/apis/web/v1/album/2/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	assert.Zero(t, getAlbum(2).LovedAt)
+	assert.Empty(t, getLoved().Items)
+	assert.True(t, unloved(2))
+	resp, err = makeAuthRequest(t, session, "PUT", "/apis/web/v1/album/2/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	assert.False(t, unloved(2))
+	resp, err = makeAuthRequest(t, session, "DELETE", "/apis/web/v1/album/2/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+
+	// Merging away the last track of a loved album moves its love to the
+	// album the track went to, rather than dropping it with the album.
+	var otherTrack, otherAlbum int
+	require.NoError(t, store.QueryRow(`SELECT id, release_id FROM tracks WHERE release_id != 2 ORDER BY id LIMIT 1`).Scan(&otherTrack, &otherAlbum))
+	var keptTrack int
+	require.NoError(t, store.QueryRow(`SELECT id FROM tracks WHERE release_id = 2 ORDER BY id LIMIT 1`).Scan(&keptTrack))
+	resp, err = makeAuthRequest(t, session, "PUT", "/apis/web/v1/album/"+strconv.Itoa(otherAlbum)+"/love", nil)
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	otherLovedAt := getAlbum(otherAlbum).LovedAt
+	require.NotZero(t, otherLovedAt)
+	resp, err = makeAuthRequest(t, session, "POST", "/apis/web/v1/track/"+strconv.Itoa(keptTrack)+"/merge",
+		strings.NewReader(fmt.Sprintf(`{"merge_from_id":%d}`, otherTrack)))
+	require.NoError(t, err)
+	require.Equal(t, 204, resp.StatusCode)
+	assert.Equal(t, otherLovedAt, getAlbum(2).LovedAt)
+	loved = getLoved()
+	require.Len(t, loved.Items, 1)
+	assert.EqualValues(t, 2, loved.Items[0].Album.ID)
+
+	truncateTestData(t)
+}

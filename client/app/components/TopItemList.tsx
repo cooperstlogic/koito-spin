@@ -112,7 +112,7 @@ function ItemCard({
               size="sm"
               title={isArtist ? typedItem.name : typedItem.title}
               titleExtra={
-                type === "track" && (
+                !isArtist && (
                   <LovedHeart
                     lovedAt={typedItem.loved_at}
                     className="ml-1.5 shrink-0"

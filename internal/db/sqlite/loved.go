@@ -93,8 +93,11 @@ func (s *Sqlite) GetLovedTracksPaginated(ctx context.Context, opts db.GetItemsOp
 	offset := (opts.Page - 1) * opts.Limit
 
 	var count int64
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT track_id) FROM loved_tracks`).Scan(&count); err != nil {
+	// Count with the list's joins, so a track the list can't show isn't counted.
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT lt.track_id) FROM loved_tracks lt
+		JOIN tracks_with_title t ON t.id = lt.track_id
+		JOIN releases r ON r.id = t.release_id`).Scan(&count); err != nil {
 		return nil, fmt.Errorf("GetLovedTracksPaginated: count: %w", err)
 	}
 
