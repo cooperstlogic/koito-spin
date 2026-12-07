@@ -587,14 +587,8 @@ func (s *Sqlite) MergeAlbums(ctx context.Context, fromId, toId int32, replaceIma
 		return fmt.Errorf("MergeAlbums: move tracks: %w", err)
 	}
 
-	// move loves; when both albums are loved, keep the earlier time. The
-	// "from" album's own rows go with it when it is deleted.
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO loved_albums (user_id, release_id, loved_at, source)
-		SELECT user_id, ?, loved_at, source FROM loved_albums WHERE release_id = ?
-		ON CONFLICT (user_id, release_id) DO UPDATE SET loved_at = MIN(loved_at, excluded.loved_at)`,
-		toId, fromId); err != nil {
-		return fmt.Errorf("MergeAlbums: move loves: %w", err)
+	if err := moveAlbumLoves(ctx, tx, fromId, toId); err != nil {
+		return fmt.Errorf("MergeAlbums: %w", err)
 	}
 
 	for _, artist := range fromArtists {

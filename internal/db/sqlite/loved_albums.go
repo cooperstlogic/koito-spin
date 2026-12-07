@@ -30,6 +30,10 @@ func (s *Sqlite) LoveAlbum(ctx context.Context, userID, albumID int32, lovedAt t
 		userID, albumID, lovedAt.Unix(), source); err != nil {
 		return fmt.Errorf("LoveAlbum: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM unloved_albums WHERE user_id = ? AND release_id = ?`, userID, albumID); err != nil {
+		return fmt.Errorf("LoveAlbum: %w", err)
+	}
 	return nil
 }
 
@@ -37,6 +41,16 @@ func (s *Sqlite) UnloveAlbum(ctx context.Context, userID, albumID int32) error {
 	if _, err := s.db.ExecContext(ctx,
 		`DELETE FROM loved_albums WHERE user_id = ? AND release_id = ?`, userID, albumID); err != nil {
 		return fmt.Errorf("UnloveAlbum: %w", err)
+	}
+	return nil
+}
+
+func (s *Sqlite) MarkAlbumUnloved(ctx context.Context, userID, albumID int32, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO unloved_albums (user_id, release_id, unloved_at) VALUES (?,?,?)
+		ON CONFLICT (user_id, release_id) DO UPDATE SET unloved_at = MAX(unloved_at, excluded.unloved_at)`,
+		userID, albumID, at.Unix()); err != nil {
+		return fmt.Errorf("MarkAlbumUnloved: %w", err)
 	}
 	return nil
 }
@@ -51,8 +65,10 @@ func (s *Sqlite) GetLovedAlbumsPaginated(ctx context.Context, opts db.GetItemsOp
 	offset := (opts.Page - 1) * opts.Limit
 
 	var count int64
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT release_id) FROM loved_albums`).Scan(&count); err != nil {
+	// Count with the list's join, so an album the list can't show isn't counted.
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT la.release_id) FROM loved_albums la
+		JOIN releases_with_title r ON r.id = la.release_id`).Scan(&count); err != nil {
 		return nil, fmt.Errorf("GetLovedAlbumsPaginated: count: %w", err)
 	}
 
@@ -114,4 +130,28 @@ func (s *Sqlite) albumLovedAt(ctx context.Context, albumID int32) (int64, error)
 		return 0, fmt.Errorf("albumLovedAt: %w", err)
 	}
 	return lovedAt.Int64, nil
+}
+
+// moveAlbumLoves moves the loves and unloves of one album to another inside a
+// merge. When both are loved, the earlier love wins, with its source; when
+// both were unloved, the later unlove is kept. The "from" album's own rows go
+// with it when it is deleted.
+func moveAlbumLoves(ctx context.Context, tx *sql.Tx, fromID, toID int32) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO loved_albums (user_id, release_id, loved_at, source)
+		SELECT user_id, ?, loved_at, source FROM loved_albums WHERE release_id = ?
+		ON CONFLICT (user_id, release_id) DO UPDATE SET
+			source = CASE WHEN excluded.loved_at < loved_at THEN excluded.source ELSE source END,
+			loved_at = MIN(loved_at, excluded.loved_at)`,
+		toID, fromID); err != nil {
+		return fmt.Errorf("move loves: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO unloved_albums (user_id, release_id, unloved_at)
+		SELECT user_id, ?, unloved_at FROM unloved_albums WHERE release_id = ?
+		ON CONFLICT (user_id, release_id) DO UPDATE SET unloved_at = MAX(unloved_at, excluded.unloved_at)`,
+		toID, fromID); err != nil {
+		return fmt.Errorf("move unloves: %w", err)
+	}
+	return nil
 }

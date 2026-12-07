@@ -59,6 +59,9 @@ func setAlbumLoved(store db.LovedAlbumStore, love bool) http.HandlerFunc {
 			err = store.LoveAlbum(ctx, user.ID, int32(albumID), time.Now(), loves.SourceWeb)
 		} else {
 			err = store.UnloveAlbum(ctx, user.ID, int32(albumID))
+			if err == nil {
+				err = store.MarkAlbumUnloved(ctx, user.ID, int32(albumID), time.Now())
+			}
 		}
 		if errors.Is(err, db.ErrNotFound) {
 			utils.WriteError(w, "album not found", http.StatusNotFound)

@@ -4,13 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { loveAlbum, loveTrack, unloveAlbum, unloveTrack } from "api/api";
 import { useAppContext } from "~/providers/AppProvider";
 
-interface Props {
-  // Give one: the track or the album this heart is for.
-  trackId?: number;
-  albumId?: number;
+// The track or the album this heart is for: exactly one of the two.
+type Props = (
+  | { trackId: number; albumId?: never }
+  | { albumId: number; trackId?: never }
+) & {
   lovedAt: number; // unix seconds, 0 if not loved
   size?: number;
-}
+};
 
 // A heart showing whether a track or album is loved. Logged in, it toggles
 // the love; for visitors it only appears on loved ones.
@@ -21,7 +22,7 @@ export default function LoveButton({
   size = 24,
 }: Props) {
   const isAlbum = albumId !== undefined;
-  const id = (isAlbum ? albumId : trackId) ?? 0;
+  const id = isAlbum ? albumId : trackId!;
   const { user } = useAppContext();
   const queryClient = useQueryClient();
   const [loved, setLoved] = useState(lovedAt);
