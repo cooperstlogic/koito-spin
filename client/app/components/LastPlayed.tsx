@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   apiFetch,
   deleteListen,
@@ -57,16 +57,19 @@ export default function LastPlays(props: Props) {
 
   const header = "Last played";
 
-  const [items, setItems] = useState<Listen[] | null>(null);
+  // Listens deleted here, hidden at once while the list reloads. Keyed by
+  // track and time (two listens can share a timestamp), and applied over the
+  // query's data so the 30-second refetch keeps the list current.
+  const queryClient = useQueryClient();
+  const [deleted, setDeleted] = useState<Set<string>>(new Set());
+  const listenKey = (l: Listen) => `${l.track.id}@${l.time}`;
 
   const handleDelete = async (listen: Listen) => {
-    if (!data) return;
     try {
       const res = await deleteListen(listen);
-      if (res.ok || (res.status >= 200 && res.status < 300)) {
-        setItems((prev) =>
-          (prev ?? data.items).filter((i) => i.time !== listen.time),
-        );
+      if (res.ok) {
+        setDeleted((prev) => new Set(prev).add(listenKey(listen)));
+        queryClient.invalidateQueries({ queryKey: ["last-listens"] });
       } else {
         console.error("Failed to delete listen:", res.status);
       }
@@ -106,7 +109,7 @@ export default function LastPlays(props: Props) {
     );
   }
 
-  const listens = items ?? data.items;
+  const listens = data.items.filter((l) => !deleted.has(listenKey(l)));
 
   return (
     <div className={`text-[13px] sm:text-[15px] ${sizeClasses}`}>
