@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router";
 import Popup from "./Popup";
 import {
   apiFetch,
@@ -126,6 +127,21 @@ export default function ActivityGrid({
     cells.splice(0, 10 * 7);
   }
 
+  // Each square links to that day's listens (local midnight to midnight),
+  // keeping the artist, album or track filter of the page it is on.
+  const dayHref = (date: Date): string => {
+    const end = new Date(date);
+    end.setDate(end.getDate() + 1);
+    const params = new URLSearchParams({
+      from: String(Math.floor(date.getTime() / 1000)),
+      to: String(Math.floor(end.getTime() / 1000) - 1),
+    });
+    if (artistId) params.set("artist_id", String(artistId));
+    if (albumId) params.set("album_id", String(albumId));
+    if (trackId) params.set("track_id", String(trackId));
+    return `/listens?${params.toString()}`;
+  };
+
   const CELL_W = "w-[9px] sm:w-[10px]";
   const CELL_H = "h-[9px] sm:h-[10px]";
   const CELL_GAP = "gap-[2px] md:gap-[3px]";
@@ -169,9 +185,13 @@ export default function ActivityGrid({
                       cell.listens
                     } plays`}
                   >
-                    <div
+                    <Link
+                      to={dayHref(cell.date)}
+                      aria-label={`${cell.date.toLocaleDateString()}: ${
+                        cell.listens
+                      } plays`}
                       style={{
-                        display: "inline-block",
+                        display: "block",
                         background:
                           cell.listens > 0
                             ? "var(--color-primary)"
@@ -181,7 +201,7 @@ export default function ActivityGrid({
                             ? getBlendAmount(cell.listens, target)
                             : 1,
                       }}
-                      className={`${CELL_W} ${CELL_H} ${CELL_RADIUS} ${
+                      className={`${CELL_W} ${CELL_H} ${CELL_RADIUS} hover:outline-1 hover:outline-(--color-fg-secondary) ${
                         cell.listens > 0
                           ? ""
                           : "border-[1px] border-(--color-bg-tertiary)"
