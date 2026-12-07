@@ -56,6 +56,9 @@ export default function ChartLayout<T>({
   const year = currentParams.get("year");
   const month = currentParams.get("month");
   const week = currentParams.get("week");
+  // A custom range in unix seconds, as the activity grid's day links set it.
+  const fromUnix = currentParams.get("from");
+  const toUnix = currentParams.get("to");
 
   const updateParams = (params: Record<string, string | null>) => {
     const nextParams = new URLSearchParams(location.search);
@@ -80,6 +83,8 @@ export default function ChartLayout<T>({
       year: null,
       month: null,
       week: null,
+      from: null,
+      to: null,
     });
   };
   const handleSetYear = (val: string) => {
@@ -90,6 +95,8 @@ export default function ChartLayout<T>({
         year: null,
         month: null,
         week: null,
+        from: null,
+        to: null,
       });
       return;
     }
@@ -97,6 +104,8 @@ export default function ChartLayout<T>({
       period: null,
       page: "1",
       year: val,
+      from: null,
+      to: null,
     });
   };
   const handleSetMonth = (val: string) => {
@@ -105,6 +114,8 @@ export default function ChartLayout<T>({
       page: "1",
       year: year ?? new Date().getFullYear().toString(),
       month: val,
+      from: null,
+      to: null,
     });
   };
   const handleSetWeek = (val: string) => {
@@ -114,6 +125,8 @@ export default function ChartLayout<T>({
       year: year ?? new Date().getFullYear().toString(),
       month: null,
       week: val,
+      from: null,
+      to: null,
     });
   };
 
@@ -154,7 +167,18 @@ export default function ChartLayout<T>({
     const currentMonth = now.getMonth(); // 0-indexed
     const currentDate = now.getDate();
 
-    if (year && month) {
+    if (fromUnix) {
+      from = new Date(parseInt(fromUnix) * 1000);
+      to = toUnix ? new Date(parseInt(toUnix) * 1000) : new Date(now);
+      if (from.toDateString() === to.toDateString()) {
+        return new Intl.DateTimeFormat(undefined, {
+          weekday: "long",
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+        }).format(from);
+      }
+    } else if (year && month) {
       from = new Date(parseInt(year), parseInt(month) - 1, 1);
       to = new Date(from);
       to.setMonth(from.getMonth() + 1);
@@ -223,7 +247,7 @@ export default function ChartLayout<T>({
         <h1>{title}</h1>
         <div className="flex flex-col items-start lg:flex-row sm:items-start gap-2 sm:gap-4">
           <PeriodSelector
-            current={period}
+            current={fromUnix ? "" : period}
             setter={handleSetPeriod}
             disableCache
           />
