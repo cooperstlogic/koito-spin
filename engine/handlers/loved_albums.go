@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/gabehf/koito/engine/middleware"
 	"github.com/gabehf/koito/internal/db"
@@ -30,16 +29,16 @@ func GetLovedAlbumsHandler(store db.LovedAlbumStore) http.HandlerFunc {
 }
 
 // LoveAlbumHandler loves an album (PUT /album/{id}/love).
-func LoveAlbumHandler(store db.LovedAlbumStore) http.HandlerFunc {
-	return setAlbumLoved(store, true)
+func LoveAlbumHandler(svc *loves.Service) http.HandlerFunc {
+	return setAlbumLoved(svc, true)
 }
 
 // UnloveAlbumHandler removes an album's love (DELETE /album/{id}/love).
-func UnloveAlbumHandler(store db.LovedAlbumStore) http.HandlerFunc {
-	return setAlbumLoved(store, false)
+func UnloveAlbumHandler(svc *loves.Service) http.HandlerFunc {
+	return setAlbumLoved(svc, false)
 }
 
-func setAlbumLoved(store db.LovedAlbumStore, love bool) http.HandlerFunc {
+func setAlbumLoved(svc *loves.Service, love bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		l := logger.FromContext(ctx)
@@ -56,12 +55,9 @@ func setAlbumLoved(store db.LovedAlbumStore, love bool) http.HandlerFunc {
 		}
 
 		if love {
-			err = store.LoveAlbum(ctx, user.ID, int32(albumID), time.Now(), loves.SourceWeb)
+			err = svc.LoveAlbum(ctx, user.ID, int32(albumID))
 		} else {
-			err = store.UnloveAlbum(ctx, user.ID, int32(albumID))
-			if err == nil {
-				err = store.MarkAlbumUnloved(ctx, user.ID, int32(albumID), time.Now())
-			}
+			err = svc.UnloveAlbum(ctx, user.ID, int32(albumID))
 		}
 		if errors.Is(err, db.ErrNotFound) {
 			utils.WriteError(w, "album not found", http.StatusNotFound)

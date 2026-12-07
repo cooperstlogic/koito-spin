@@ -557,17 +557,19 @@ func (s *Sqlite) AlbumsWithoutImages(ctx context.Context, from int32) ([]*models
 }
 
 func (s *Sqlite) MergeAlbums(ctx context.Context, fromId, toId int32, replaceImage bool) error {
+	// fetch artists from fromId before moving tracks (for re-association).
+	// koito-spin: before the transaction starts, as this reads outside it and
+	// would wait forever on a one-connection pool (the in-memory test store).
+	fromArtists, err := s.artistsForRelease(ctx, fromId)
+	if err != nil {
+		return fmt.Errorf("MergeAlbums: fetch from artists: %w", err)
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("MergeAlbums: BeginTx: %w", err)
 	}
 	defer tx.Rollback()
-
-	// fetch artists from fromId before moving tracks (for re-association)
-	fromArtists, err := s.artistsForRelease(ctx, fromId)
-	if err != nil {
-		return fmt.Errorf("MergeAlbums: fetch from artists: %w", err)
-	}
 
 	if replaceImage {
 		var image, imageSrc sql.NullString

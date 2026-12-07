@@ -155,6 +155,16 @@ type LovedAlbumStore interface {
 	MarkAlbumUnloved(ctx context.Context, userID, albumID int32, at time.Time) error
 	// GetLovedAlbumsPaginated lists loved albums, most recently loved first.
 	GetLovedAlbumsPaginated(ctx context.Context, opts GetItemsOpts) (*PaginatedResponse[*models.LovedAlbum], error)
+	// GetUnlovedAlbums returns when the user last unloved each album in Koito.
+	GetUnlovedAlbums(ctx context.Context, userID int32) (map[int32]time.Time, error)
+	// SetAlbumLoveSource changes where an album love is recorded as coming
+	// from. It does nothing if the user hasn't loved the album.
+	SetAlbumLoveSource(ctx context.Context, userID, albumID int32, source string) error
+	// GetAlbumsForSync returns every album the user has played or loved, with
+	// the user's plays and love.
+	GetAlbumsForSync(ctx context.Context, userID int32) ([]AlbumForSync, error)
+	// GetAlbumForSync returns one album's sync details for the user.
+	GetAlbumForSync(ctx context.Context, userID, albumID int32) (*AlbumForSync, error)
 }
 
 type ExportStore interface {

@@ -155,3 +155,120 @@ func moveAlbumLoves(ctx context.Context, tx *sql.Tx, fromID, toID int32) error {
 	}
 	return nil
 }
+
+func (s *Sqlite) GetUnlovedAlbums(ctx context.Context, userID int32) (map[int32]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT release_id, unloved_at FROM unloved_albums WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("GetUnlovedAlbums: %w", err)
+	}
+	defer rows.Close()
+	out := map[int32]time.Time{}
+	for rows.Next() {
+		var id int32
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, fmt.Errorf("GetUnlovedAlbums: %w", err)
+		}
+		out[id] = time.Unix(at, 0)
+	}
+	return out, rows.Err()
+}
+
+func (s *Sqlite) SetAlbumLoveSource(ctx context.Context, userID, albumID int32, source string) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE loved_albums SET source = ? WHERE user_id = ? AND release_id = ?`, source, userID, albumID); err != nil {
+		return fmt.Errorf("SetAlbumLoveSource: %w", err)
+	}
+	return nil
+}
+
+// albumsForSyncQuery selects albums with the user's plays and love; callers
+// add a WHERE clause. Its parameters are the user ID twice.
+const albumsForSyncQuery = `
+	WITH plays AS (
+		SELECT t.release_id, COUNT(*) AS n
+		FROM listens l JOIN tracks t ON t.id = l.track_id
+		WHERE l.user_id = ?
+		GROUP BY t.release_id
+	)
+	SELECT r.id, r.title, COALESCE(p.n, 0), COALESCE(la.source, ''), la.release_id IS NOT NULL
+	FROM releases_with_title r
+	LEFT JOIN plays p ON p.release_id = r.id
+	LEFT JOIN loved_albums la ON la.release_id = r.id AND la.user_id = ?`
+
+func (s *Sqlite) GetAlbumsForSync(ctx context.Context, userID int32) ([]db.AlbumForSync, error) {
+	items, err := s.scanAlbumsForSync(ctx, albumsForSyncQuery+`
+		WHERE p.n > 0 OR la.release_id IS NOT NULL
+		ORDER BY r.id`, userID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("GetAlbumsForSync: %w", err)
+	}
+	return items, nil
+}
+
+func (s *Sqlite) GetAlbumForSync(ctx context.Context, userID, albumID int32) (*db.AlbumForSync, error) {
+	items, err := s.scanAlbumsForSync(ctx, albumsForSyncQuery+`
+		WHERE r.id = ?`, userID, userID, albumID)
+	if err != nil {
+		return nil, fmt.Errorf("GetAlbumForSync: %w", err)
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("GetAlbumForSync: %w", db.ErrNotFound)
+	}
+	return &items[0], nil
+}
+
+func (s *Sqlite) scanAlbumsForSync(ctx context.Context, query string, args ...any) ([]db.AlbumForSync, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var items []db.AlbumForSync
+	index := map[int32]int{}
+	for rows.Next() {
+		var item db.AlbumForSync
+		if err := rows.Scan(&item.AlbumID, &item.Title, &item.Listens, &item.Source, &item.Loved); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		index[item.AlbumID] = len(items)
+		items = append(items, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+
+	// Artists, with every name each is known by, in one pass. Drained before
+	// returning: the connection pool may be a single connection.
+	q := `
+		SELECT ar.release_id, aa.alias
+		FROM artist_releases ar
+		JOIN artist_aliases aa ON aa.artist_id = ar.artist_id`
+	var aargs []any
+	if len(items) == 1 {
+		q += ` WHERE ar.release_id = ?`
+		aargs = append(aargs, items[0].AlbumID)
+	}
+	q += ` ORDER BY ar.release_id, ar.is_primary DESC, aa.is_primary DESC, aa.alias`
+	arows, err := s.db.QueryContext(ctx, q, aargs...)
+	if err != nil {
+		return nil, err
+	}
+	defer arows.Close()
+	for arows.Next() {
+		var id int32
+		var name string
+		if err := arows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		if i, ok := index[id]; ok {
+			items[i].Artists = append(items[i].Artists, name)
+		}
+	}
+	return items, arows.Err()
+}
