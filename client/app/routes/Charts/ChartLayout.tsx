@@ -10,12 +10,14 @@ import {
   calendarParams,
   formatRange,
   hasTimeframe,
-  isoWeek,
-  isoWeeksInYear,
+  latestYear,
   modeFromParams,
+  monthsAvailable,
   paramsWith,
   rangeFromParams,
   stepParams,
+  weeksAvailable,
+  withDefaultYear,
   type RangeMode,
 } from "~/utils/listenRange";
 
@@ -61,7 +63,13 @@ export default function ChartLayout<T>({
 
   const { firstActivity } = useAppContext();
 
-  const currentParams = new URLSearchParams(location.search);
+  const now = new Date();
+  // A month or week with no year (an old link) gets the year the server
+  // reads it as, so the dropdowns and the date line match the data.
+  const currentParams = withDefaultYear(
+    new URLSearchParams(location.search),
+    now,
+  );
   const currentPage = Math.max(
     1,
     parseInt(currentParams.get("page") || "1", 10) || 1,
@@ -114,18 +122,11 @@ export default function ChartLayout<T>({
     navigate(`/${endpoint}?${nextParams.toString()}`, { replace: false });
   };
 
-  const now = new Date();
   const thisYear = now.getFullYear();
-  const thisWeek = isoWeek(now);
   const selectedYear = year ? parseInt(year, 10) : thisYear;
 
-  const monthLimit = selectedYear === thisYear ? now.getMonth() + 1 : 12;
-  const weekLimit =
-    selectedYear === thisWeek.year
-      ? thisWeek.week
-      : selectedYear > thisWeek.year
-        ? 0
-        : isoWeeksInYear(selectedYear);
+  const monthLimit = monthsAvailable(selectedYear, now);
+  const weekLimit = weeksAvailable(selectedYear, now);
 
   const handleSetPeriod = (p: string) => {
     if (calendar) {
@@ -159,8 +160,8 @@ export default function ChartLayout<T>({
       return;
     }
     const y = parseInt(val, 10);
-    const yMonthLimit = y === thisYear ? now.getMonth() + 1 : 12;
-    const yWeekLimit = y === thisWeek.year ? thisWeek.week : isoWeeksInYear(y);
+    const yMonthLimit = monthsAvailable(y, now);
+    const yWeekLimit = weeksAvailable(y, now);
     updateParams({
       period: null,
       page: "1",
@@ -199,11 +200,13 @@ export default function ChartLayout<T>({
   const setPage = (nextPage: number) =>
     updateParams({ page: String(Math.max(1, nextPage)) });
 
+  // Up to the ISO week-year when Dec 29-31 is already in next year's week 1.
+  const maxYear = latestYear(now);
   const yearLowerLimit = firstActivity?.getFullYear() ?? thisYear - 10;
 
   const yearOptions = Array.from(
-    { length: Math.max(1, thisYear - yearLowerLimit + 1) },
-    (_, i) => `${thisYear - i}`,
+    { length: Math.max(1, maxYear - yearLowerLimit + 1) },
+    (_, i) => `${maxYear - i}`,
   );
   const monthOptions = Array.from({ length: monthLimit }, (_, i) => `${i + 1}`);
   const weekOptions = Array.from({ length: weekLimit }, (_, i) => `${i + 1}`);
@@ -222,7 +225,7 @@ export default function ChartLayout<T>({
       case "day":
         return "Past 24 hours";
       case "week":
-        return `Past 7 days, ${since(new Date(now.getTime() - 6 * 86400000))}`;
+        return `Past 7 days, ${since(new Date(now.getTime() - 7 * 86400000))}`;
       case "month": {
         const from = new Date(now);
         from.setMonth(from.getMonth() - 1);
@@ -290,8 +293,14 @@ export default function ChartLayout<T>({
             <select
               value={month ?? ""}
               onChange={(e) => handleSetMonth(e.target.value)}
-              className="px-2 py-1 rounded border border-gray-400"
+              className="px-2 py-1 rounded border border-gray-400 disabled:opacity-50"
               aria-label="Month"
+              disabled={monthLimit === 0 && !month}
+              title={
+                monthLimit === 0 && !month
+                  ? `No month of ${selectedYear} has started yet`
+                  : undefined
+              }
             >
               <option value="">Month</option>
               {monthOptions.map((m) => (
@@ -305,8 +314,14 @@ export default function ChartLayout<T>({
             <select
               value={week ?? ""}
               onChange={(e) => handleSetWeek(e.target.value)}
-              className="px-2 py-1 rounded border border-gray-400"
+              className="px-2 py-1 rounded border border-gray-400 disabled:opacity-50"
               aria-label="Week"
+              disabled={weekLimit === 0 && !week}
+              title={
+                weekLimit === 0 && !week
+                  ? `Week 1 of ${selectedYear} hasn't started yet`
+                  : undefined
+              }
             >
               <option value="">Week</option>
               {weekOptions.map((w) => (

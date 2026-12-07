@@ -62,6 +62,49 @@ export function isoWeekStart(year: number, week: number): Date {
   return addDays(monday, (week - 1) * 7);
 }
 
+// How many months of a calendar year have started by `now` (0 for a future
+// year).
+export function monthsAvailable(year: number, now = new Date()): number {
+  if (year < now.getFullYear()) return 12;
+  if (year > now.getFullYear()) return 0;
+  return now.getMonth() + 1;
+}
+
+// How many ISO weeks of an ISO week-year have started by `now`. Near New
+// Year the ISO year can differ from the calendar year: Dec 29-31 can be in
+// week 1 of the next year, and Jan 1-3 in the last week of the previous one.
+export function weeksAvailable(year: number, now = new Date()): number {
+  const current = isoWeek(now);
+  if (year < current.year) return isoWeeksInYear(year);
+  if (year > current.year) return 0;
+  return current.week;
+}
+
+// The latest year with a started month or ISO week.
+export function latestYear(now = new Date()): number {
+  return Math.max(now.getFullYear(), isoWeek(now).year);
+}
+
+// A month or week with no year means the most recent one, as the server
+// reads it: this year, or last year when that month or week hasn't come yet.
+export function withDefaultYear(
+  p: URLSearchParams,
+  now = new Date(),
+): URLSearchParams {
+  if (p.get("year") || p.get("from")) return p;
+  const month = int(p.get("month"));
+  const week = int(p.get("week"));
+  let year: number;
+  if (!isNaN(month)) {
+    year = now.getFullYear() - (now.getMonth() + 1 < month ? 1 : 0);
+  } else if (!isNaN(week)) {
+    year = now.getFullYear() - (isoWeek(now).week < week ? 1 : 0);
+  } else {
+    return p;
+  }
+  return paramsWith(p, { year: String(year) });
+}
+
 const int = (v: string | null) => (v ? parseInt(v, 10) : NaN);
 
 // Which calendar period the URL selects. A from/to range that covers exactly

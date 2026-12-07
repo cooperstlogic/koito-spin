@@ -2,6 +2,7 @@ import ChartLayout, { chartApiParams } from "./ChartLayout";
 import {
   redirect,
   useLoaderData,
+  useRevalidator,
   type LoaderFunctionArgs,
 } from "react-router";
 import { deleteListen, type Listen, type PaginatedResponse } from "api/api";
@@ -35,14 +36,20 @@ export default function Listens() {
     listens: PaginatedResponse<Listen>;
   }>();
 
-  // Listens deleted on this page, hidden until the next load.
+  const revalidator = useRevalidator();
+
+  // Listens deleted on this page, hidden at once and then reloaded, so the
+  // page refills and the next page starts where this one now ends. Keyed by
+  // track and time: two listens can share a timestamp.
   const [deleted, setDeleted] = useState<Set<string>>(new Set());
+  const listenKey = (l: Listen) => `${l.track.id}@${l.time}`;
 
   const handleDelete = async (listen: Listen) => {
     try {
       const res = await deleteListen(listen);
       if (res.ok) {
-        setDeleted((prev) => new Set(prev).add(listen.time));
+        setDeleted((prev) => new Set(prev).add(listenKey(listen)));
+        revalidator.revalidate();
       } else {
         console.error("Failed to delete listen:", res.status);
       }
@@ -58,7 +65,7 @@ export default function Listens() {
       endpoint="listens"
       calendar
       render={({ data, page, onNext, onPrev, onFirst }) => {
-        const listens = data.items.filter((l) => !deleted.has(l.time));
+        const listens = data.items.filter((l) => !deleted.has(listenKey(l)));
         const pager = (page > 1 || data.has_next_page) && (
           <div className="flex gap-15 mx-auto">
             <button className="default" onClick={onPrev} disabled={page <= 1}>
@@ -74,7 +81,10 @@ export default function Listens() {
           </div>
         );
 
-        if (data.items.length === 0) {
+        // Every row here was deleted: wait for the reload to refill it.
+        if (listens.length === 0 && data.items.length > 0) return null;
+
+        if (listens.length === 0) {
           return (
             <div className="flex flex-col gap-4 text-sm md:text-[16px] w-11/12 max-w-[1000px]">
               {page > 1 ? (
