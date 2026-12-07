@@ -11,6 +11,7 @@ import (
 	"github.com/gabehf/koito/internal/catalog"
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/models"
+	"github.com/gabehf/koito/internal/trackmatch"
 	"github.com/gabehf/koito/internal/utils"
 	"github.com/google/uuid"
 )
@@ -20,6 +21,11 @@ func (s *Sqlite) GetAlbum(ctx context.Context, opts db.GetAlbumOpts) (*models.Al
 		var id int32
 		err := s.db.QueryRowContext(ctx,
 			`SELECT id FROM releases WHERE musicbrainz_id = ? LIMIT 1`, opts.MusicBrainzID.String()).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			// koito-spin: or the album one with this ID was merged into.
+			err = s.db.QueryRowContext(ctx,
+				`SELECT release_id FROM release_merged_mbids WHERE musicbrainz_id = ?`, opts.MusicBrainzID.String()).Scan(&id)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("GetAlbum: by MbzID: %w", db.ErrNotFound)
 		}
@@ -34,6 +40,9 @@ func (s *Sqlite) GetAlbum(ctx context.Context, opts db.GetAlbumOpts) (*models.Al
 			JOIN artist_releases ar ON r.id = ar.release_id
 			WHERE r.title = ? AND ar.artist_id = ? LIMIT 1`,
 			opts.Title, opts.ArtistID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) && opts.MatchSpelling {
+			id, err = s.albumIDBySpelling(ctx, opts.ArtistID, []string{opts.Title}, false)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("GetAlbum: by artist+title: %w", db.ErrNotFound)
 		}
@@ -145,11 +154,51 @@ func (s *Sqlite) releaseByArtistAndTitles(ctx context.Context, artistID int32, t
 	return id, err
 }
 
+// albumIDBySpelling finds an album of the artist with one of titles as an
+// alias, exactly or by spelling key (trackmatch.AlbumKey), so "Power,
+// Corruption & Lies" finds "Power corruption and lies" (koito-spin). Titles
+// with no letters or digits (">>") only match exactly. If several albums
+// match, it prefers one with a MusicBrainz ID, then the most played, then the
+// oldest. With requireNoMbzID, only albums without a MusicBrainz ID count.
+// It returns sql.ErrNoRows when nothing matches.
+func (s *Sqlite) albumIDBySpelling(ctx context.Context, artistID int32, titles []string, requireNoMbzID bool) (int32, error) {
+	if len(titles) == 0 {
+		return 0, sql.ErrNoRows
+	}
+	if err := s.fillSpellingKeys(ctx, "release_aliases", trackmatch.AlbumKey); err != nil {
+		return 0, err
+	}
+	match, args := spellingMatch("ra", titles, trackmatch.AlbumKey)
+	noMbz := ""
+	if requireNoMbzID {
+		noMbz = " AND r.musicbrainz_id IS NULL"
+	}
+	var id int32
+	err := s.db.QueryRowContext(ctx, `
+		SELECT ra.release_id
+		FROM release_aliases ra
+		JOIN releases r ON r.id = ra.release_id
+		JOIN artist_releases ar ON ar.release_id = ra.release_id
+		WHERE ar.artist_id = ? AND (`+match+`)`+noMbz+`
+		GROUP BY ra.release_id
+		ORDER BY r.musicbrainz_id IS NULL,
+		         (SELECT COUNT(*) FROM listens l JOIN tracks t ON l.track_id = t.id
+		          WHERE t.release_id = ra.release_id) DESC,
+		         ra.release_id
+		LIMIT 1`, append([]any{artistID}, args...)...).Scan(&id)
+	return id, err
+}
+
 func (s *Sqlite) GetAlbumWithNoMbzIDByTitles(ctx context.Context, artistId int32, titles []string) (*models.Album, error) {
 	if artistId == 0 || len(titles) == 0 {
 		return nil, errors.New("GetAlbumWithNoMbzIDByTitles: insufficient information")
 	}
 	id, err := s.releaseByArtistAndTitles(ctx, artistId, titles, true)
+	if errors.Is(err, sql.ErrNoRows) {
+		// koito-spin: an album with no MusicBrainz ID whose title is spelled
+		// differently is the same album, as an exact title match would be.
+		id, err = s.albumIDBySpelling(ctx, artistId, titles, true)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("GetAlbumWithNoMbzIDByTitles: %w", db.ErrNotFound)
 	}
@@ -244,10 +293,13 @@ func (s *Sqlite) SaveAlbumAliases(ctx context.Context, id int32, aliases []strin
 	if err != nil {
 		return fmt.Errorf("SaveAlbumAliases: fetch existing: %w", err)
 	}
+	// koito-spin: only insert aliases it doesn't have yet, so saving known
+	// ones (as each scrobble with another spelling does) writes nothing.
+	existing := map[string]bool{}
 	for rows.Next() {
 		var a string
 		rows.Scan(&a)
-		aliases = append(aliases, a)
+		existing[a] = true
 	}
 	rows.Close()
 
@@ -257,6 +309,10 @@ func (s *Sqlite) SaveAlbumAliases(ctx context.Context, id int32, aliases []strin
 		if alias == "" {
 			return errors.New("SaveAlbumAliases: aliases cannot be blank")
 		}
+		if existing[alias] {
+			continue
+		}
+		existing[alias] = true
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO release_aliases (release_id, alias, source, is_primary) VALUES (?,?,?,0)`,
 			id, alias, source); err != nil {
@@ -557,6 +613,9 @@ func (s *Sqlite) AlbumsWithoutImages(ctx context.Context, from int32) ([]*models
 }
 
 func (s *Sqlite) MergeAlbums(ctx context.Context, fromId, toId int32, replaceImage bool) error {
+	if fromId == toId {
+		return errors.New("MergeAlbums: cannot merge an album into itself")
+	}
 	// fetch artists from fromId before moving tracks (for re-association).
 	// koito-spin: before the transaction starts, as this reads outside it and
 	// would wait forever on a one-connection pool (the in-memory test store).
@@ -601,8 +660,42 @@ func (s *Sqlite) MergeAlbums(ctx context.Context, fromId, toId int32, replaceIma
 		}
 	}
 
+	// koito-spin: keep the merged album's titles as aliases of the target, so
+	// a later scrobble spelled the old way finds the target instead of
+	// creating the merged album again.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO release_aliases (release_id, alias, source, is_primary)
+		SELECT ?, alias, source, 0 FROM release_aliases WHERE release_id = ?`,
+		toId, fromId); err != nil {
+		return fmt.Errorf("MergeAlbums: copy aliases: %w", err)
+	}
+	var fromMbid sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT musicbrainz_id FROM releases WHERE id = ?`, fromId).Scan(&fromMbid); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("MergeAlbums: from mbid: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE release_merged_mbids SET release_id = ? WHERE release_id = ?`, toId, fromId); err != nil {
+		return fmt.Errorf("MergeAlbums: move merged mbids: %w", err)
+	}
+
 	if err := cleanOrphanedEntries(ctx, tx); err != nil {
 		return fmt.Errorf("MergeAlbums: clean: %w", err)
+	}
+	// koito-spin: and its MusicBrainz ID, if the target has none (only once
+	// the cleanup has deleted the merged album: MusicBrainz IDs are unique).
+	if err := moveMbid(ctx, tx, "releases", fromMbid, toId); err != nil {
+		return fmt.Errorf("MergeAlbums: %w", err)
+	}
+	// If the target already had one, remember the merged album's ID, so a
+	// scrobble with it finds the target instead of creating the album again.
+	if fromMbid.Valid {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO release_merged_mbids (musicbrainz_id, release_id)
+			SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM releases WHERE musicbrainz_id = ?)`,
+			fromMbid.String, toId, fromMbid.String); err != nil {
+			return fmt.Errorf("MergeAlbums: remember mbid: %w", err)
+		}
 	}
 	return tx.Commit()
 }
