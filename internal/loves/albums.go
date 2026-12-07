@@ -18,12 +18,12 @@ import (
 
 // Album loves sync both ways with Spotify's Saved Albums, by the rules the
 // track loves follow with Liked Songs. Spotify often has several editions of
-// one album (deluxe, remastered, anniversary, expanded, explicit and clean),
+// one album (deluxe, remastered, anniversary, expanded and explicit),
 // and so may Koito, so albums are matched by title without edition notes and
 // by artist.
 
 // editionWords are words that mark an edition note on an album title.
-const editionWords = `(?:deluxe|remaster(?:ed)?|anniversary|expanded|explicit|clean|edition|reissue|bonus|special|collector'?s|legacy|mono|stereo)`
+const editionWords = `(?:deluxe|remaster(?:ed)?|anniversary|expanded|explicit|edition|reissue|collector'?s)`
 
 var (
 	editionBracket = regexp.MustCompile(`(?i)\s*[\(\[][^\(\)\[\]]*\b` + editionWords + `\b[^\(\)\[\]]*[\)\]]\s*$`)
@@ -150,13 +150,13 @@ func (s *Service) UnloveAlbum(ctx context.Context, userID, albumID int32) error 
 	if err := s.store.UnloveAlbum(ctx, userID, albumID); err != nil {
 		return err
 	}
-	if err := s.store.MarkAlbumUnloved(ctx, userID, albumID, time.Now()); err != nil {
-		return err
-	}
+	// The love is gone, so push the removal even if the tombstone can't be
+	// written; the error is still returned.
+	markErr := s.store.MarkAlbumUnloved(ctx, userID, albumID, time.Now())
 	if userID == SyncUserID {
 		s.pushAlbum(ctx, albumID)
 	}
-	return nil
+	return markErr
 }
 
 // pushAlbum sends an album's love or unlove to Spotify in the background,
@@ -230,10 +230,16 @@ func (s *Service) pushSpotifyAlbumLove(ctx context.Context, album db.AlbumForSyn
 func (s *Service) findAlbumOnSpotify(ctx context.Context, album db.AlbumForSync) (*spotify.Album, error) {
 	query := stripEdition(album.Title)
 	searched := map[string]bool{}
+	// The primary name goes first and the other names only if it finds
+	// nothing, at most maxAlbumSearches in all, to stay clear of rate limits.
+	const maxAlbumSearches = 3
 	for _, artist := range album.Artists {
 		n := trackmatch.Normalize(artist)
 		if n == "" || searched[n] {
 			continue
+		}
+		if len(searched) >= maxAlbumSearches {
+			break
 		}
 		searched[n] = true
 		results, err := s.spot.SearchAlbums(ctx, artist, query)
@@ -370,6 +376,17 @@ func (s *Service) SyncSpotifyAlbums(ctx context.Context) (*SpotifyAlbumResult, e
 			continue
 		}
 		if matched[best.AlbumID] {
+			continue
+		}
+		// Read the tombstones again: the album may have been unloved since
+		// they were read, and the unlove must stick.
+		if now, err := s.store.GetUnlovedAlbums(ctx, SyncUserID); err != nil {
+			return nil, fmt.Errorf("SyncSpotifyAlbums: %w", err)
+		} else if at, ok := now[best.AlbumID]; ok && !sa.AddedAt.After(at) {
+			unloved[best.AlbumID] = at
+			if sa.ID != "" {
+				stale[best.AlbumID] = append(stale[best.AlbumID], sa.ID)
+			}
 			continue
 		}
 		matched[best.AlbumID] = true
