@@ -16,5 +16,8 @@
     "astro": "^5.6.1",
     "sharp": "^0.32.5",
     "tailwindcss": "^4.1.10"
+  },
+  "resolutions": {
+    "tar": "7.5.24"
   }
 }
