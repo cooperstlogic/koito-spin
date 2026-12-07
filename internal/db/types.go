@@ -56,6 +56,16 @@ type InterestBucket struct {
 	ListenCount int64     `json:"listen_count"`
 }
 
+// AlbumForSync identifies an album to Spotify.
+type AlbumForSync struct {
+	AlbumID int32
+	Title   string
+	Artists []string // the album's artists and their other names, primary artist first
+	Listens int64    // the user's plays of the album's tracks
+	Source  string   // where the user's love came from; "" when not loved
+	Loved   bool
+}
+
 // LovedTrackForSync identifies a loved track to another service.
 type LovedTrackForSync struct {
 	TrackID int32

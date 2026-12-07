@@ -230,7 +230,7 @@ func Run(
 	if token := cfg.LbzFeedbackToken(); token != "" {
 		lbzC = lbzfeedback.NewClient(cfg.LbzFeedbackURL(), token, cfg.UserAgent())
 	}
-	var spotC loves.LikedSongs
+	var spotC loves.SpotifyLibrary
 	if id, secret, refresh, ok := cfg.SpotifyCredentials(); ok {
 		spotC = spotify.NewClient(id, secret, refresh)
 	}
@@ -298,7 +298,7 @@ func Run(
 		}()
 	}
 	if lbzC != nil || spotC != nil {
-		l.Info().Msgf("Engine: Syncing loves (ListenBrainz: %t, Spotify Liked Songs: %t)", lbzC != nil, spotC != nil)
+		l.Info().Msgf("Engine: Syncing loves (ListenBrainz: %t, Spotify Liked Songs and Saved Albums: %t)", lbzC != nil, spotC != nil)
 		go func() {
 			// Let the import finish first, so loves imported from Last.fm keep
 			// their source, then wait a minute more.

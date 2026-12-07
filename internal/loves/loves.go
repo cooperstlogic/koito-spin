@@ -1,6 +1,6 @@
-// Package loves loves and unloves tracks and keeps loves in step with
-// ListenBrainz (Koito → ListenBrainz) and Spotify's Liked Songs (both ways),
-// when those are configured.
+// Package loves loves and unloves tracks and albums and keeps loves in step
+// with ListenBrainz (track loves, Koito → ListenBrainz) and Spotify's Liked
+// Songs and Saved Albums (both ways), when those are configured.
 package loves
 
 import (
@@ -40,37 +40,45 @@ type ListenBrainz interface {
 	SetLoved(ctx context.Context, mbid, msid string, loved bool) error
 }
 
-// LikedSongs is what the service needs from a Spotify client.
-type LikedSongs interface {
+// SpotifyLibrary is what the service needs from a Spotify client: Liked
+// Songs for track loves and Saved Albums for album loves.
+type SpotifyLibrary interface {
 	SavedTracks(ctx context.Context) ([]spotify.SavedTrack, error)
 	SearchTracks(ctx context.Context, artist, title string) ([]spotify.Track, error)
 	SaveTracks(ctx context.Context, ids ...string) error
 	RemoveTracks(ctx context.Context, ids ...string) error
+	SavedAlbums(ctx context.Context) ([]spotify.SavedAlbum, error)
+	SearchAlbums(ctx context.Context, artist, title string) ([]spotify.Album, error)
+	SaveAlbums(ctx context.Context, ids ...string) error
+	RemoveAlbums(ctx context.Context, ids ...string) error
 }
 
 type Service struct {
 	store db.DB
-	lbz   ListenBrainz // nil: don't sync to ListenBrainz
-	spot  LikedSongs   // nil: don't sync with Spotify
+	lbz   ListenBrainz   // nil: don't sync to ListenBrainz
+	spot  SpotifyLibrary // nil: don't sync with Spotify
 
 	// One ListenBrainz sync or push at a time, so two pushes can't race on
 	// the same recording.
 	mu sync.Mutex
-	// One Spotify sync or push at a time, so a sync can't bring back a song
-	// an unlove is about to remove from Liked Songs. Guards spotTried.
+	// One Spotify sync or push at a time, tracks and albums alike, so a sync
+	// can't bring back a song or album an unlove is about to remove. Guards
+	// spotTried and spotAlbumTried.
 	spotMu sync.Mutex
-	// Koito loves already added to Liked Songs, or not found on Spotify, in
-	// this run of Koito; the sync doesn't try them again.
+	// Koito track loves already added to Liked Songs, or not found on
+	// Spotify, in this run of Koito; the sync doesn't try them again.
 	spotTried map[int32]bool
-	// Set when Spotify refuses a change to Liked Songs (no
+	// The same for album loves and Saved Albums.
+	spotAlbumTried map[int32]bool
+	// Set when Spotify refuses a change to the library (no
 	// user-library-modify scope); writes stop until Koito restarts.
 	spotReadOnly atomic.Bool
 	// Background pushes in flight.
 	pushes sync.WaitGroup
 }
 
-func NewService(store db.DB, lbz ListenBrainz, spot LikedSongs) *Service {
-	return &Service{store: store, lbz: lbz, spot: spot, spotTried: map[int32]bool{}}
+func NewService(store db.DB, lbz ListenBrainz, spot SpotifyLibrary) *Service {
+	return &Service{store: store, lbz: lbz, spot: spot, spotTried: map[int32]bool{}, spotAlbumTried: map[int32]bool{}}
 }
 
 // Love loves a track from the web UI or API and, for the sync user
@@ -337,22 +345,29 @@ func (s *Service) pushSpotifyInBackground(reqCtx context.Context, trackID int32)
 }
 
 func (s *Service) logSpotifyErr(ctx context.Context, err error, track *db.LovedTrackForSync, loved bool) {
-	if err == nil {
-		return
-	}
-	l := logger.FromContext(ctx)
-	if errors.Is(err, spotify.ErrNoModifyScope) {
-		if !s.spotReadOnly.Swap(true) {
-			l.Warn().Err(err).Msg("Loves: Spotify refused to change Liked Songs, probably because the refresh token wasn't granted user-library-modify. " +
-				"Koito will only read Liked Songs until it restarts with a token that has that scope.")
-		}
+	if err == nil || s.noteNoModifyScope(ctx, err) {
 		return
 	}
 	verb := "add"
 	if !loved {
 		verb = "remove"
 	}
-	l.Warn().Err(err).Msgf("Loves: Could not %s %s - %s in Spotify Liked Songs", verb, firstArtist(track), track.Title)
+	logger.FromContext(ctx).Warn().Err(err).Msgf("Loves: Could not %s %s - %s in Spotify Liked Songs", verb, firstArtist(track), track.Title)
+}
+
+// noteNoModifyScope reports whether err is Spotify refusing a library change
+// for want of the user-library-modify scope and, the first time, turns
+// Spotify writes off (tracks and albums) and says so. Only that error does:
+// a refused search, for one, leaves writes on.
+func (s *Service) noteNoModifyScope(ctx context.Context, err error) bool {
+	if !errors.Is(err, spotify.ErrNoModifyScope) {
+		return false
+	}
+	if !s.spotReadOnly.Swap(true) {
+		logger.FromContext(ctx).Warn().Err(err).Msg("Loves: Spotify refused to change the library, probably because the refresh token wasn't granted user-library-modify. " +
+			"Koito will only read Liked Songs and Saved Albums until it restarts with a token that has that scope.")
+	}
+	return true
 }
 
 // errNotOnSpotify means no Spotify track matched a Koito track.
@@ -548,9 +563,7 @@ func (s *Service) SyncSpotify(ctx context.Context) (*SpotifyResult, error) {
 		slices.Sort(ids)
 		if len(ids) > 0 {
 			if err := s.removeLiked(ctx, ids); err != nil {
-				if errors.Is(err, spotify.ErrNoModifyScope) {
-					s.logSpotifyErr(ctx, err, nil, false)
-				} else {
+				if !s.noteNoModifyScope(ctx, err) {
 					l.Warn().Err(err).Msg("Loves: Could not remove songs unloved in Koito from Spotify Liked Songs")
 				}
 			} else {
@@ -641,8 +654,9 @@ func (s *Service) matchSaved(ctx context.Context, st spotify.SavedTrack) (int32,
 	return 0, db.ErrNotFound
 }
 
-// Run syncs Spotify (every spotifyEvery) and ListenBrainz (every lbzEvery)
-// until ctx is done, starting with both right away.
+// Run syncs Spotify Liked Songs and Saved Albums (every spotifyEvery) and
+// ListenBrainz (every lbzEvery) until ctx is done, starting with both right
+// away.
 func (s *Service) Run(ctx context.Context, spotifyEvery, lbzEvery time.Duration) {
 	l := logger.FromContext(ctx)
 	run := func(name string, f func(context.Context) error) {
@@ -650,7 +664,11 @@ func (s *Service) Run(ctx context.Context, spotifyEvery, lbzEvery time.Duration)
 			l.Err(err).Msgf("Loves: %s sync failed; retrying later", name)
 		}
 	}
-	syncSpotify := func(ctx context.Context) error { _, err := s.SyncSpotify(ctx); return err }
+	syncSpotify := func(ctx context.Context) error {
+		_, err := s.SyncSpotify(ctx)
+		_, albumErr := s.SyncSpotifyAlbums(ctx)
+		return errors.Join(err, albumErr)
+	}
 	if s.spot != nil {
 		run("Spotify", syncSpotify)
 	}

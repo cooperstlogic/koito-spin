@@ -112,8 +112,8 @@ func bindRoutes(
 			r.Patch("/album/{id}/image", handlers.ReplaceAlbumImageHandler(db))
 			r.Patch("/album/{id}/aliases/primary", handlers.SetPrimaryAlbumAliasHandler(db))
 			r.Patch("/album/{id}/artists/{artist_id}", handlers.SetPrimaryAlbumArtistHandler(db))
-			r.Put("/album/{id}/love", handlers.LoveAlbumHandler(db))
-			r.Delete("/album/{id}/love", handlers.UnloveAlbumHandler(db))
+			r.Put("/album/{id}/love", handlers.LoveAlbumHandler(lovesSvc))
+			r.Delete("/album/{id}/love", handlers.UnloveAlbumHandler(lovesSvc))
 
 			r.Delete("/track/{id}", handlers.DeleteTrackHandler(db))
 			r.Delete("/track/{id}/aliases", handlers.DeleteTrackAliasHandler(db))
