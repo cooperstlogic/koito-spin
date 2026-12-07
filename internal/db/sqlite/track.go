@@ -246,10 +246,13 @@ func (s *Sqlite) SaveTrackAliases(ctx context.Context, id int32, aliases []strin
 	if err != nil {
 		return fmt.Errorf("SaveTrackAliases: fetch existing: %w", err)
 	}
+	// koito-spin: only insert aliases it doesn't have yet, so saving known
+	// ones (as each scrobble with another spelling does) writes nothing.
+	existing := map[string]bool{}
 	for rows.Next() {
 		var a string
 		rows.Scan(&a)
-		aliases = append(aliases, a)
+		existing[a] = true
 	}
 	rows.Close()
 
@@ -259,6 +262,10 @@ func (s *Sqlite) SaveTrackAliases(ctx context.Context, id int32, aliases []strin
 		if alias == "" {
 			return errors.New("SaveTrackAliases: aliases cannot be blank")
 		}
+		if existing[alias] {
+			continue
+		}
+		existing[alias] = true
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO track_aliases (track_id, alias, source, is_primary) VALUES (?,?,?,0)`,
 			id, alias, source); err != nil {
@@ -726,7 +733,7 @@ func (s *Sqlite) MergeTracks(ctx context.Context, fromId, toId int32) error {
 		return fmt.Errorf("MergeTracks: copy aliases: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE tracks SET duration = (SELECT duration FROM tracks WHERE id = ?)
+		UPDATE tracks SET duration = COALESCE((SELECT duration FROM tracks WHERE id = ?), 0)
 		WHERE id = ? AND duration = 0`, fromId, toId); err != nil {
 		return fmt.Errorf("MergeTracks: copy duration: %w", err)
 	}

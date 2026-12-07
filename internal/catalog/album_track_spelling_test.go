@@ -212,3 +212,31 @@ func aliasNames(aliases []models.Alias) []string {
 	}
 	return names
 }
+
+func TestMergeAlbums_KeepsMbzIDWhenTargetHasOne(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	submitTitles(t, store, "George Harrison", "All Things Must Pass", "Isn't It a Pity")
+	to, err := store.GetAlbum(ctx, db.GetAlbumOpts{Title: "All Things Must Pass", ArtistID: 1})
+	require.NoError(t, err)
+	toMbid := uuid.MustParse("00000000-0000-0000-0000-0000000000c1")
+	fromMbid := uuid.MustParse("00000000-0000-0000-0000-0000000000c2")
+	require.NoError(t, store.UpdateAlbum(ctx, db.UpdateAlbumOpts{ID: to.ID, MusicBrainzID: toMbid}))
+	from, err := store.SaveAlbum(ctx, db.SaveAlbumOpts{Title: "All Things Must Pass (Remastered 2014)", ArtistIDs: []int32{1}, MusicBrainzID: fromMbid})
+	require.NoError(t, err)
+	fromTrack, err := store.SaveTrack(ctx, db.SaveTrackOpts{Title: "Wah-Wah", AlbumID: from.ID, ArtistIDs: []int32{1}})
+	require.NoError(t, err)
+	require.NoError(t, store.Exec(`INSERT INTO listens (track_id, listened_at, user_id) VALUES (?, 1000, 1)`, fromTrack.ID))
+
+	require.NoError(t, store.MergeAlbums(ctx, from.ID, to.ID, false))
+	a, err := store.GetAlbum(ctx, db.GetAlbumOpts{MusicBrainzID: fromMbid})
+	require.NoError(t, err, "the merged album's MusicBrainz ID still finds the target")
+	assert.Equal(t, to.ID, a.ID)
+	require.NotNil(t, a.MbzID)
+	assert.Equal(t, toMbid, *a.MbzID, "the target keeps its own MusicBrainz ID")
+
+	// A missing track merges into one with no length without an error.
+	toTrack, err := store.GetTrack(ctx, db.GetTrackOpts{Title: "Isn't It a Pity", ReleaseID: to.ID, ArtistIDs: []int32{1}})
+	require.NoError(t, err)
+	assert.NoError(t, store.MergeTracks(ctx, 99999, toTrack.ID))
+}

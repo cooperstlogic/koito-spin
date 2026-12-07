@@ -7,8 +7,6 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/text/runes"
-	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -94,23 +92,35 @@ func BaseTitle(s string) string {
 	return s
 }
 
-// stripMarks returns a transformer that removes accents. A chain keeps state,
-// so each call gets its own: Normalize runs on several goroutines at once.
-func stripMarks() transform.Transformer {
-	return transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+// foldAccents removes accents from Latin, Greek and Cyrillic letters
+// ("Déjà" becomes "Deja"). Marks on letters of other scripts are kept, as
+// they often make another word there (Japanese dakuten: "カード" and "ガード";
+// Thai tone marks; Devanagari vowel signs).
+func foldAccents(s string) string {
+	var b strings.Builder
+	fold := false
+	for _, r := range norm.NFD.String(s) {
+		if unicode.Is(unicode.Mn, r) {
+			if !fold {
+				b.WriteRune(r)
+			}
+			continue
+		}
+		fold = unicode.In(r, unicode.Latin, unicode.Greek, unicode.Cyrillic)
+		b.WriteRune(r)
+	}
+	return norm.NFC.String(b.String())
 }
 
 // Normalize lowercases, folds accents, treats "&" as "and", and keeps only
-// letters and digits separated by single spaces.
+// letters, digits and the marks left on them, separated by single spaces.
 func Normalize(s string) string {
-	if folded, _, err := transform.String(stripMarks(), s); err == nil {
-		s = folded
-	}
+	s = foldAccents(s)
 	s = strings.ToLower(strings.ReplaceAll(s, "&", " and "))
 	var b strings.Builder
 	space := false
 	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
 			if space && b.Len() > 0 {
 				b.WriteByte(' ')
 			}

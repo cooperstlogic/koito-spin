@@ -22,6 +22,11 @@ func (s *Sqlite) GetAlbum(ctx context.Context, opts db.GetAlbumOpts) (*models.Al
 		err := s.db.QueryRowContext(ctx,
 			`SELECT id FROM releases WHERE musicbrainz_id = ? LIMIT 1`, opts.MusicBrainzID.String()).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
+			// koito-spin: or the album one with this ID was merged into.
+			err = s.db.QueryRowContext(ctx,
+				`SELECT release_id FROM release_merged_mbids WHERE musicbrainz_id = ?`, opts.MusicBrainzID.String()).Scan(&id)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("GetAlbum: by MbzID: %w", db.ErrNotFound)
 		}
 		if err != nil {
@@ -288,10 +293,13 @@ func (s *Sqlite) SaveAlbumAliases(ctx context.Context, id int32, aliases []strin
 	if err != nil {
 		return fmt.Errorf("SaveAlbumAliases: fetch existing: %w", err)
 	}
+	// koito-spin: only insert aliases it doesn't have yet, so saving known
+	// ones (as each scrobble with another spelling does) writes nothing.
+	existing := map[string]bool{}
 	for rows.Next() {
 		var a string
 		rows.Scan(&a)
-		aliases = append(aliases, a)
+		existing[a] = true
 	}
 	rows.Close()
 
@@ -301,6 +309,10 @@ func (s *Sqlite) SaveAlbumAliases(ctx context.Context, id int32, aliases []strin
 		if alias == "" {
 			return errors.New("SaveAlbumAliases: aliases cannot be blank")
 		}
+		if existing[alias] {
+			continue
+		}
+		existing[alias] = true
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO release_aliases (release_id, alias, source, is_primary) VALUES (?,?,?,0)`,
 			id, alias, source); err != nil {
@@ -662,6 +674,10 @@ func (s *Sqlite) MergeAlbums(ctx context.Context, fromId, toId int32, replaceIma
 		`SELECT musicbrainz_id FROM releases WHERE id = ?`, fromId).Scan(&fromMbid); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("MergeAlbums: from mbid: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE release_merged_mbids SET release_id = ? WHERE release_id = ?`, toId, fromId); err != nil {
+		return fmt.Errorf("MergeAlbums: move merged mbids: %w", err)
+	}
 
 	if err := cleanOrphanedEntries(ctx, tx); err != nil {
 		return fmt.Errorf("MergeAlbums: clean: %w", err)
@@ -670,6 +686,16 @@ func (s *Sqlite) MergeAlbums(ctx context.Context, fromId, toId int32, replaceIma
 	// the cleanup has deleted the merged album: MusicBrainz IDs are unique).
 	if err := moveMbid(ctx, tx, "releases", fromMbid, toId); err != nil {
 		return fmt.Errorf("MergeAlbums: %w", err)
+	}
+	// If the target already had one, remember the merged album's ID, so a
+	// scrobble with it finds the target instead of creating the album again.
+	if fromMbid.Valid {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO release_merged_mbids (musicbrainz_id, release_id)
+			SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM releases WHERE musicbrainz_id = ?)`,
+			fromMbid.String, toId, fromMbid.String); err != nil {
+			return fmt.Errorf("MergeAlbums: remember mbid: %w", err)
+		}
 	}
 	return tx.Commit()
 }

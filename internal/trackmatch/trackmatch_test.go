@@ -116,6 +116,10 @@ func TestAlbumKey(t *testing.T) {
 		{"Brotherhood", "Brotherhood (Collector's Edition)"},
 		{"Live at Leeds", "Live at Leeds (Deluxe Edition)"},
 		{"Volume 1", "Volume 2"},
+		// Marks that make another word outside Latin, Greek and Cyrillic.
+		{"カード", "ガード"}, // Japanese dakuten
+		{"ไม่", "ไม้"}, // Thai tone marks
+		{"कुल", "कल"},  // Devanagari vowel sign
 	}
 	for _, p := range different {
 		assert.NotEqual(t, AlbumKey(p[0]), AlbumKey(p[1]), "%q vs %q", p[0], p[1])
@@ -123,6 +127,8 @@ func TestAlbumKey(t *testing.T) {
 	for _, s := range []string{">>", ">>>", ">>>>", "..."} {
 		assert.Empty(t, AlbumKey(s), s)
 	}
+	assert.Equal(t, AlbumKey("Ёлка"), AlbumKey("Елка"), "Cyrillic accents still fold")
+	assert.Equal(t, AlbumKey("Αθήνα"), AlbumKey("Αθηνα"), "Greek accents still fold")
 }
 
 func TestTrackKey(t *testing.T) {

@@ -98,9 +98,10 @@ func matchTrackByTrackInfo(ctx context.Context, d db.TrackStore, opts AssociateT
 			mbzTrack, err := opts.Mbzc.GetTrack(ctx, opts.TrackMbzID)
 			if err == nil {
 				track, err := d.GetTrack(ctx, db.GetTrackOpts{
-					Title:     mbzTrack.Title,
-					ReleaseID: opts.AlbumID,
-					ArtistIDs: opts.ArtistIDs,
+					Title:         mbzTrack.Title,
+					ReleaseID:     opts.AlbumID,
+					ArtistIDs:     opts.ArtistIDs,
+					MatchSpelling: true,
 				})
 				if err == nil {
 					if track.MbzID == nil || *track.MbzID == uuid.Nil || *track.MbzID == opts.TrackMbzID {

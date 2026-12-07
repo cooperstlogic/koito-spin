@@ -86,6 +86,7 @@ func createOrUpdateAlbumWithMbzReleaseID(ctx context.Context, d db.AlbumStore, o
 	album, err = d.GetAlbumWithNoMbzIDByTitles(ctx, opts.Artists[0].ID, titles)
 	if err == nil {
 		l.Debug().Msgf("Found album %s, updating with MusicBrainz Release ID...", album.Title)
+		rememberTitle(ctx, album.ID, album.Title, opts.ReleaseName, d.SaveAlbumAliases)
 		err := d.UpdateAlbum(ctx, db.UpdateAlbumOpts{
 			ID:            album.ID,
 			MusicBrainzID: opts.ReleaseMbzID,
