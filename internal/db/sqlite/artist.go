@@ -10,6 +10,7 @@ import (
 	"github.com/gabehf/koito/internal/catalog"
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/models"
+	"github.com/gabehf/koito/internal/trackmatch"
 	"github.com/gabehf/koito/internal/utils"
 	"github.com/google/uuid"
 )
@@ -27,12 +28,7 @@ func (s *Sqlite) GetArtist(ctx context.Context, opts db.GetArtistOpts) (*models.
 		}
 		opts.ID = id
 	} else if opts.Name != "" {
-		var id int32
-		err := s.db.QueryRowContext(ctx,
-			`SELECT artist_id FROM artist_aliases WHERE alias = ? LIMIT 1`, opts.Name).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("GetArtist: by name: %w", db.ErrNotFound)
-		}
+		id, err := s.artistIDByName(ctx, opts.Name)
 		if err != nil {
 			return nil, fmt.Errorf("GetArtist: by name: %w", err)
 		}
@@ -108,6 +104,74 @@ func (s *Sqlite) GetArtist(ctx context.Context, opts db.GetArtistOpts) (*models.
 		FirstListen:  firstListenUnix,
 		AllTimeRank:  rank,
 	}, nil
+}
+
+// artistIDByName finds an artist by one of its aliases. koito-spin: when no
+// alias matches exactly, it falls back to a spelling-insensitive match
+// (trackmatch.ArtistKey: case, accents, "&"/"and", a leading "The",
+// punctuation), so "Belle & Sebastian" finds "Belle and Sebastian" instead of
+// creating a second artist. If several artists share the key, it prefers one
+// with a MusicBrainz ID, then the most played, then the oldest.
+func (s *Sqlite) artistIDByName(ctx context.Context, name string) (int32, error) {
+	var id int32
+	err := s.db.QueryRowContext(ctx,
+		`SELECT artist_id FROM artist_aliases WHERE alias = ? LIMIT 1`, name).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	key := trackmatch.ArtistKey(name)
+	if key == "" {
+		return 0, db.ErrNotFound
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT aa.artist_id, aa.alias, a.musicbrainz_id IS NOT NULL
+		FROM artist_aliases aa JOIN artists a ON a.id = aa.artist_id`)
+	if err != nil {
+		return 0, err
+	}
+	hasMbid := map[int32]bool{}
+	for rows.Next() {
+		var (
+			cid   int32
+			alias string
+			mbid  bool
+		)
+		if err := rows.Scan(&cid, &alias, &mbid); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if trackmatch.ArtistKey(alias) == key {
+			hasMbid[cid] = mbid
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	var best int32
+	var bestPlays int64
+	for cid, mbid := range hasMbid {
+		var plays int64
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM listens l JOIN artist_tracks at2 ON l.track_id = at2.track_id WHERE at2.artist_id = ?`,
+			cid).Scan(&plays); err != nil {
+			return 0, err
+		}
+		if best == 0 ||
+			mbid && !hasMbid[best] ||
+			mbid == hasMbid[best] && (plays > bestPlays || plays == bestPlays && cid < best) {
+			best, bestPlays = cid, plays
+		}
+	}
+	if best == 0 {
+		return 0, db.ErrNotFound
+	}
+	return best, nil
 }
 
 func (s *Sqlite) SaveArtist(ctx context.Context, opts db.SaveArtistOpts) (*models.Artist, error) {
@@ -596,8 +660,31 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 		`UPDATE artist_releases SET artist_id = ? WHERE artist_id = ?`, toId, fromId); err != nil {
 		return fmt.Errorf("MergeArtists: update releases: %w", err)
 	}
+	// koito-spin: keep the merged artist's names as aliases of the target, so
+	// a later scrobble spelled the old way finds the target instead of
+	// creating the merged artist again.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO artist_aliases (artist_id, alias, source, is_primary)
+		SELECT ?, alias, source, 0 FROM artist_aliases WHERE artist_id = ?`,
+		toId, fromId); err != nil {
+		return fmt.Errorf("MergeArtists: copy aliases: %w", err)
+	}
+	var fromMbid sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT musicbrainz_id FROM artists WHERE id = ?`, fromId).Scan(&fromMbid); err != nil {
+		return fmt.Errorf("MergeArtists: from mbid: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM artists WHERE id = ?`, fromId); err != nil {
 		return fmt.Errorf("MergeArtists: delete from: %w", err)
+	}
+	// koito-spin: and its MusicBrainz ID, if the target has none (only after
+	// the delete: MusicBrainz IDs are unique).
+	if fromMbid.Valid {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE artists SET musicbrainz_id = ? WHERE id = ? AND musicbrainz_id IS NULL`,
+			fromMbid.String, toId); err != nil {
+			return fmt.Errorf("MergeArtists: move mbid: %w", err)
+		}
 	}
 	if err := cleanOrphanedEntries(ctx, tx); err != nil {
 		return fmt.Errorf("MergeArtists: clean: %w", err)

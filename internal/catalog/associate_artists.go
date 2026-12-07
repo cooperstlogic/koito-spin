@@ -96,6 +96,7 @@ func matchArtistsByMBIDMappings(ctx context.Context, d db.ArtistStore, opts Asso
 		})
 		if err == nil {
 			l.Debug().Msgf("Artist '%s' found by Name", a.Artist)
+			rememberSpelling(ctx, d, artist, a.Artist)
 			if artist.MbzID == nil {
 				err := d.UpdateArtist(ctx, db.UpdateArtistOpts{
 					ID:            artist.ID,
@@ -284,6 +285,7 @@ func matchArtistsByNames(ctx context.Context, names []string, existing []*models
 		})
 		if err == nil {
 			l.Debug().Msgf("Artist '%s' found in DB", name)
+			rememberSpelling(ctx, d, a, name)
 			result = append(result, a)
 			continue
 		}
@@ -315,6 +317,21 @@ func matchArtistsByNames(ctx context.Context, names []string, existing []*models
 		}
 	}
 	return result, nil
+}
+
+// rememberSpelling saves name as an alias of a when the lookup found a by a
+// spelling-insensitive match (koito-spin), so the artist page lists the
+// spelling and the next lookup matches it exactly.
+func rememberSpelling(ctx context.Context, d db.ArtistStore, a *models.Artist, name string) {
+	name = strings.TrimSpace(name)
+	if name == "" || slices.Contains(a.Aliases, name) || a.Name == name {
+		return
+	}
+	if err := d.SaveArtistAliases(ctx, a.ID, []string{name}, "Spelling"); err != nil {
+		logger.FromContext(ctx).Warn().AnErr("error", err).Msgf("Failed to save '%s' as an alias of artist '%s'", name, a.Name)
+		return
+	}
+	a.Aliases = append(a.Aliases, name)
 }
 
 func artistExists(name string, artists []*models.Artist) bool {
