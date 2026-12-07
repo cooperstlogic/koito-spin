@@ -86,19 +86,72 @@ func TestGetArtist_SpellingPrefersMbzIDThenMostPlayed(t *testing.T) {
 	other, err := store.SaveArtist(ctx, db.SaveArtistOpts{Name: "The Lollipops"})
 	require.NoError(t, err)
 
-	a, err := store.GetArtist(ctx, db.GetArtistOpts{Name: "LOLLIPOPS!"})
+	a, err := store.GetArtist(ctx, db.GetArtistOpts{Name: "LOLLIPOPS!", MatchSpelling: true})
 	require.NoError(t, err)
 	assert.Equal(t, "Lollipops", a.Name, "most played wins")
 
 	mbid := uuid.MustParse("00000000-0000-0000-0000-000000000123")
 	require.NoError(t, store.UpdateArtist(ctx, db.UpdateArtistOpts{ID: other.ID, MusicBrainzID: mbid}))
-	a, err = store.GetArtist(ctx, db.GetArtistOpts{Name: "LOLLIPOPS!"})
+	a, err = store.GetArtist(ctx, db.GetArtistOpts{Name: "LOLLIPOPS!", MatchSpelling: true})
 	require.NoError(t, err)
 	assert.Equal(t, "The Lollipops", a.Name, "an artist with a MusicBrainz ID wins")
 
-	a, err = store.GetArtist(ctx, db.GetArtistOpts{Name: "Lollipops"})
+	a, err = store.GetArtist(ctx, db.GetArtistOpts{Name: "Lollipops", MatchSpelling: true})
 	require.NoError(t, err)
 	assert.Equal(t, "Lollipops", a.Name, "an exact alias still wins")
+
+	_, err = store.GetArtist(ctx, db.GetArtistOpts{Name: "LOLLIPOPS!"})
+	assert.ErrorIs(t, err, db.ErrNotFound, "without MatchSpelling only an exact alias matches")
+}
+
+func TestSubmitListen_MbidMappingDoesNotMatchSpelling(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	theirs := uuid.MustParse("00000000-0000-0000-0000-000000000b0b")
+	_, err := store.SaveArtist(ctx, db.SaveArtistOpts{Name: "The Pretenders", MusicBrainzID: theirs})
+	require.NoError(t, err)
+
+	ours := uuid.MustParse("00000000-0000-0000-0000-000000000a0a")
+	require.NoError(t, catalog.SubmitListen(ctx, store, catalog.SubmitListenOpts{
+		MbzCaller:          &mbz.MbzMockCaller{},
+		ArtistNames:        []string{"Pretenders"},
+		Artist:             "Pretenders",
+		ArtistMbidMappings: []catalog.ArtistMbidMap{{Artist: "Pretenders", Mbid: ours}},
+		TrackTitle:         "Brass in Pocket",
+		ReleaseTitle:       "Pretenders",
+		Time:               time.Now(),
+		UserID:             1,
+	}))
+
+	a, err := store.GetArtist(ctx, db.GetArtistOpts{Name: "The Pretenders"})
+	require.NoError(t, err)
+	require.NotNil(t, a.MbzID)
+	assert.Equal(t, theirs, *a.MbzID, "a scrobble with another MusicBrainz ID leaves this artist alone")
+	assert.NotContains(t, a.Aliases, "Pretenders")
+	count, err := store.Count(`SELECT COUNT(*) FROM artists`)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
+}
+
+func TestSubmitListen_TwoSpellingsInOneScrobbleCreditOnce(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	submitArtistListen(t, store, "Belle and Sebastian", "The Boy with the Arab Strap")
+	require.NoError(t, catalog.SubmitListen(ctx, store, catalog.SubmitListenOpts{
+		MbzCaller:    &mbz.MbzMockCaller{},
+		ArtistNames:  []string{"Belle & Sebastian", "Belle and Sebastian"},
+		Artist:       "Belle & Sebastian",
+		TrackTitle:   "Seeing Other People",
+		ReleaseTitle: "If You're Feeling Sinister",
+		Time:         time.Now(),
+		UserID:       1,
+	}))
+	count, err := store.Count(`SELECT COUNT(*) FROM artists`)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	links, err := store.Count(`SELECT COUNT(*) FROM artist_tracks at2 JOIN tracks_with_title t ON t.id = at2.track_id WHERE t.title = 'Seeing Other People'`)
+	require.NoError(t, err)
+	assert.Equal(t, 1, links, "the artist is credited once")
 }
 
 func TestMergeArtists_KeepsSpellingsAndMbzID(t *testing.T) {
@@ -124,4 +177,13 @@ func TestMergeArtists_KeepsSpellingsAndMbzID(t *testing.T) {
 	count, err := store.Count(`SELECT COUNT(*) FROM artists`)
 	require.NoError(t, err)
 	assert.Equal(t, 1, count, "a scrobble with the merged spelling does not recreate the artist")
+
+	a, err = store.GetArtist(ctx, db.GetArtistOpts{Name: "BELLE + SEBASTIAN!", MatchSpelling: true})
+	require.NoError(t, err)
+	assert.Equal(t, to.ID, a.ID, "copied aliases get spelling keys too")
+
+	assert.Error(t, store.MergeArtists(ctx, to.ID, to.ID, false), "an artist can't be merged into itself")
+	_, err = store.GetArtist(ctx, db.GetArtistOpts{ID: to.ID})
+	require.NoError(t, err)
+	assert.NoError(t, store.MergeArtists(ctx, from.ID, to.ID, false), "merging an artist that is already gone is a no-op")
 }

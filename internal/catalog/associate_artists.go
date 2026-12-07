@@ -96,7 +96,6 @@ func matchArtistsByMBIDMappings(ctx context.Context, d db.ArtistStore, opts Asso
 		})
 		if err == nil {
 			l.Debug().Msgf("Artist '%s' found by Name", a.Artist)
-			rememberSpelling(ctx, d, artist, a.Artist)
 			if artist.MbzID == nil {
 				err := d.UpdateArtist(ctx, db.UpdateArtistOpts{
 					ID:            artist.ID,
@@ -281,11 +280,17 @@ func matchArtistsByNames(ctx context.Context, names []string, existing []*models
 			continue
 		}
 		a, err := d.GetArtist(ctx, db.GetArtistOpts{
-			Name: name,
+			Name:          name,
+			MatchSpelling: true,
 		})
 		if err == nil {
 			l.Debug().Msgf("Artist '%s' found in DB", name)
 			rememberSpelling(ctx, d, a, name)
+			// koito-spin: two spellings of one artist in the same scrobble
+			// find the same artist; credit it once.
+			if artistExistsByID(a.ID, existing) || artistExistsByID(a.ID, result) {
+				continue
+			}
 			result = append(result, a)
 			continue
 		}
@@ -332,6 +337,10 @@ func rememberSpelling(ctx context.Context, d db.ArtistStore, a *models.Artist, n
 		return
 	}
 	a.Aliases = append(a.Aliases, name)
+}
+
+func artistExistsByID(id int32, artists []*models.Artist) bool {
+	return slices.ContainsFunc(artists, func(a *models.Artist) bool { return a.ID == id })
 }
 
 func artistExists(name string, artists []*models.Artist) bool {

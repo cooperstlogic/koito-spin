@@ -86,6 +86,7 @@ func TestArtistKey(t *testing.T) {
 		assert.NotEqual(t, ArtistKey(p[0]), ArtistKey(p[1]), "%q vs %q", p[0], p[1])
 	}
 	assert.Empty(t, ArtistKey("!!!"))
-	assert.Equal(t, "the", ArtistKey("The The"))
+	assert.Equal(t, "thethe", ArtistKey("The The"))
 	assert.Equal(t, "the", ArtistKey("The"))
+	assert.NotEqual(t, ArtistKey("The"), ArtistKey("The The"))
 }

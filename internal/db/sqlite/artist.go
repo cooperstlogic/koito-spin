@@ -28,7 +28,7 @@ func (s *Sqlite) GetArtist(ctx context.Context, opts db.GetArtistOpts) (*models.
 		}
 		opts.ID = id
 	} else if opts.Name != "" {
-		id, err := s.artistIDByName(ctx, opts.Name)
+		id, err := s.artistIDByName(ctx, opts.Name, opts.MatchSpelling)
 		if err != nil {
 			return nil, fmt.Errorf("GetArtist: by name: %w", err)
 		}
@@ -106,13 +106,13 @@ func (s *Sqlite) GetArtist(ctx context.Context, opts db.GetArtistOpts) (*models.
 	}, nil
 }
 
-// artistIDByName finds an artist by one of its aliases. koito-spin: when no
-// alias matches exactly, it falls back to a spelling-insensitive match
-// (trackmatch.ArtistKey: case, accents, "&"/"and", a leading "The",
-// punctuation), so "Belle & Sebastian" finds "Belle and Sebastian" instead of
-// creating a second artist. If several artists share the key, it prefers one
-// with a MusicBrainz ID, then the most played, then the oldest.
-func (s *Sqlite) artistIDByName(ctx context.Context, name string) (int32, error) {
+// artistIDByName finds an artist by one of its aliases. koito-spin: with
+// matchSpelling, when no alias matches exactly, it falls back to the aliases'
+// spelling keys (trackmatch.ArtistKey: case, accents, "&"/"and", a leading
+// "The", punctuation), so "Belle & Sebastian" finds "Belle and Sebastian"
+// instead of creating a second artist. If several artists share the key, it
+// prefers one with a MusicBrainz ID, then the most played, then the oldest.
+func (s *Sqlite) artistIDByName(ctx context.Context, name string, matchSpelling bool) (int32, error) {
 	var id int32
 	err := s.db.QueryRowContext(ctx,
 		`SELECT artist_id FROM artist_aliases WHERE alias = ? LIMIT 1`, name).Scan(&id)
@@ -123,55 +123,73 @@ func (s *Sqlite) artistIDByName(ctx context.Context, name string) (int32, error)
 		return 0, err
 	}
 	key := trackmatch.ArtistKey(name)
-	if key == "" {
+	if !matchSpelling || key == "" {
 		return 0, db.ErrNotFound
 	}
-
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT aa.artist_id, aa.alias, a.musicbrainz_id IS NOT NULL
-		FROM artist_aliases aa JOIN artists a ON a.id = aa.artist_id`)
+	if err := s.fillArtistSpellingKeys(ctx); err != nil {
+		return 0, err
+	}
+	err = s.db.QueryRowContext(ctx, `
+		SELECT aa.artist_id
+		FROM artist_aliases aa JOIN artists a ON a.id = aa.artist_id
+		WHERE aa.spelling_key = ?
+		GROUP BY aa.artist_id
+		ORDER BY a.musicbrainz_id IS NULL,
+		         (SELECT COUNT(*) FROM listens l JOIN artist_tracks at2 ON l.track_id = at2.track_id
+		          WHERE at2.artist_id = aa.artist_id) DESC,
+		         aa.artist_id
+		LIMIT 1`, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, db.ErrNotFound
+	}
 	if err != nil {
 		return 0, err
 	}
-	hasMbid := map[int32]bool{}
+	return id, nil
+}
+
+// fillArtistSpellingKeys sets the spelling key of every artist alias that has
+// none yet: all of them after the migration, then only aliases added since
+// the last lookup. Names with no letters or digits get an empty key.
+func (s *Sqlite) fillArtistSpellingKeys(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT rowid, alias FROM artist_aliases WHERE spelling_key IS NULL`)
+	if err != nil {
+		return fmt.Errorf("fillArtistSpellingKeys: %w", err)
+	}
+	type unkeyed struct {
+		rowid int64
+		alias string
+	}
+	var todo []unkeyed
 	for rows.Next() {
-		var (
-			cid   int32
-			alias string
-			mbid  bool
-		)
-		if err := rows.Scan(&cid, &alias, &mbid); err != nil {
+		var u unkeyed
+		if err := rows.Scan(&u.rowid, &u.alias); err != nil {
 			rows.Close()
-			return 0, err
+			return fmt.Errorf("fillArtistSpellingKeys: %w", err)
 		}
-		if trackmatch.ArtistKey(alias) == key {
-			hasMbid[cid] = mbid
-		}
+		todo = append(todo, u)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return fmt.Errorf("fillArtistSpellingKeys: %w", err)
 	}
-
-	var best int32
-	var bestPlays int64
-	for cid, mbid := range hasMbid {
-		var plays int64
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM listens l JOIN artist_tracks at2 ON l.track_id = at2.track_id WHERE at2.artist_id = ?`,
-			cid).Scan(&plays); err != nil {
-			return 0, err
+	if len(todo) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("fillArtistSpellingKeys: BeginTx: %w", err)
+	}
+	defer tx.Rollback()
+	for _, u := range todo {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE artist_aliases SET spelling_key = ? WHERE rowid = ?`,
+			trackmatch.ArtistKey(u.alias), u.rowid); err != nil {
+			return fmt.Errorf("fillArtistSpellingKeys: %w", err)
 		}
-		if best == 0 ||
-			mbid && !hasMbid[best] ||
-			mbid == hasMbid[best] && (plays > bestPlays || plays == bestPlays && cid < best) {
-			best, bestPlays = cid, plays
-		}
 	}
-	if best == 0 {
-		return 0, db.ErrNotFound
-	}
-	return best, nil
+	return tx.Commit()
 }
 
 func (s *Sqlite) SaveArtist(ctx context.Context, opts db.SaveArtistOpts) (*models.Artist, error) {
@@ -621,6 +639,9 @@ func (s *Sqlite) CountNewArtists(ctx context.Context, timeframe db.Timeframe) (i
 }
 
 func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceImage bool) error {
+	if fromId == toId {
+		return errors.New("MergeArtists: cannot merge an artist into itself")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("MergeArtists: BeginTx: %w", err)
@@ -671,7 +692,7 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 	}
 	var fromMbid sql.NullString
 	if err := tx.QueryRowContext(ctx,
-		`SELECT musicbrainz_id FROM artists WHERE id = ?`, fromId).Scan(&fromMbid); err != nil {
+		`SELECT musicbrainz_id FROM artists WHERE id = ?`, fromId).Scan(&fromMbid); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("MergeArtists: from mbid: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM artists WHERE id = ?`, fromId); err != nil {

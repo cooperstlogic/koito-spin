@@ -21,6 +21,10 @@ type GetArtistOpts struct {
 	MusicBrainzID uuid.UUID
 	Name          string
 	Image         uuid.UUID
+	// koito-spin: when no alias matches Name exactly, also match it ignoring
+	// case, accents, "&"/"and", a leading "The" and punctuation. Only for
+	// names with no MusicBrainz ID to check against (a plain scrobble).
+	MatchSpelling bool
 }
 
 type GetTrackOpts struct {
