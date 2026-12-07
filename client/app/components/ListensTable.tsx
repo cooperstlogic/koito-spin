@@ -75,7 +75,9 @@ export default function ListensTable({
         )}
         {listens.map((item) => (
           <tr
-            key={`last_listen_${item.time}`}
+            // Track and time: two listens can share a timestamp, and a
+            // repeated key leaves stale rows behind when the page changes.
+            key={`last_listen_${item.track.id}@${item.time}`}
             className="group border-b border-(--color-bg-tertiary) relative last:border-b-0"
           >
             <td className={imgColSizeClasses}>
