@@ -8,6 +8,8 @@ import { timeListenedString } from "~/utils/utils";
 import InterestGraph from "~/components/InterestGraph";
 import MediaItemNote from "~/components/MediaItemNote";
 import ArtistAlbums from "~/components/ArtistAlbums";
+import LoveButton from "~/components/LoveButton";
+import useWindowWidth from "~/hooks/useWindowWidth";
 
 export async function clientLoader({ params }: LoaderFunctionArgs) {
   const res = await fetch(`/apis/web/v1/album/${params.id}`);
@@ -21,8 +23,7 @@ export async function clientLoader({ params }: LoaderFunctionArgs) {
 export default function Album() {
   const album = useLoaderData() as Album;
   const period = "all_time";
-
-  console.log(album);
+  const heartSize = useWindowWidth() > 768 ? 30 : 22;
 
   return (
     <MediaLayout
@@ -36,6 +37,13 @@ export default function Album() {
       listenCount={album.listen_count}
       firstListen={album.first_listen}
       imgItemId={album.id}
+      titleExtra={
+        <LoveButton
+          albumId={album.id}
+          lovedAt={album.loved_at}
+          size={heartSize}
+        />
+      }
       mergeFunc={mergeAlbums}
       mergeCleanerFunc={(r, id) => {
         r.artists = [];

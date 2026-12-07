@@ -144,6 +144,16 @@ type LovedTrackStore interface {
 	GetTrackForSync(ctx context.Context, userID, trackID int32) (*LovedTrackForSync, error)
 }
 
+// LovedAlbumStore holds loved albums (releases); merging albums moves them.
+type LovedAlbumStore interface {
+	// LoveAlbum loves an album. Loving an already-loved album keeps the
+	// earlier time and the original source.
+	LoveAlbum(ctx context.Context, userID, albumID int32, lovedAt time.Time, source string) error
+	UnloveAlbum(ctx context.Context, userID, albumID int32) error
+	// GetLovedAlbumsPaginated lists loved albums, most recently loved first.
+	GetLovedAlbumsPaginated(ctx context.Context, opts GetItemsOpts) (*PaginatedResponse[*models.LovedAlbum], error)
+}
+
 type ExportStore interface {
 	GetExportPage(ctx context.Context, opts GetExportPageOpts) ([]*ExportItem, error)
 }
@@ -157,6 +167,7 @@ type DB interface {
 	ImageStore
 	ExportStore
 	LovedTrackStore
+	LovedAlbumStore
 	Ping(ctx context.Context) error
 	Close(ctx context.Context)
 	PurgeAllData(ctx context.Context) error

@@ -1,25 +1,34 @@
 import { useEffect, useState } from "react";
 import { Heart } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { loveTrack, unloveTrack } from "api/api";
+import { loveAlbum, loveTrack, unloveAlbum, unloveTrack } from "api/api";
 import { useAppContext } from "~/providers/AppProvider";
 
 interface Props {
-  trackId: number;
+  // Give one: the track or the album this heart is for.
+  trackId?: number;
+  albumId?: number;
   lovedAt: number; // unix seconds, 0 if not loved
   size?: number;
 }
 
-// A heart showing whether a track is loved. Logged in, it toggles the love;
-// for visitors it only appears on loved tracks.
-export default function LoveButton({ trackId, lovedAt, size = 24 }: Props) {
+// A heart showing whether a track or album is loved. Logged in, it toggles
+// the love; for visitors it only appears on loved ones.
+export default function LoveButton({
+  trackId,
+  albumId,
+  lovedAt,
+  size = 24,
+}: Props) {
+  const isAlbum = albumId !== undefined;
+  const id = (isAlbum ? albumId : trackId) ?? 0;
   const { user } = useAppContext();
   const queryClient = useQueryClient();
   const [loved, setLoved] = useState(lovedAt);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => setLoved(lovedAt), [trackId, lovedAt]);
+  useEffect(() => setLoved(lovedAt), [id, isAlbum, lovedAt]);
 
   const label = loved
     ? `Loved on ${new Date(loved * 1000).toLocaleDateString()}`
@@ -47,11 +56,21 @@ export default function LoveButton({ trackId, lovedAt, size = 24 }: Props) {
   const toggle = async () => {
     setBusy(true);
     setError("");
-    const r = await (loved ? unloveTrack(trackId) : loveTrack(trackId));
+    const r = await (isAlbum
+      ? loved
+        ? unloveAlbum(id)
+        : loveAlbum(id)
+      : loved
+        ? unloveTrack(id)
+        : loveTrack(id));
     if (r.ok) {
       setLoved(loved ? 0 : Math.floor(Date.now() / 1000));
-      // lists on this page (Last Played, now playing, top tracks) show hearts too
-      for (const key of ["last-listens", "now-playing", "now-last-listen", "top/tracks"]) {
+      // lists on this page show hearts too: Last Played, now playing and top
+      // tracks for a track, top albums for an album
+      const keys = isAlbum
+        ? ["top/albums"]
+        : ["last-listens", "now-playing", "now-last-listen", "top/tracks"];
+      for (const key of keys) {
         queryClient.invalidateQueries({ queryKey: [key] });
       }
     } else {
