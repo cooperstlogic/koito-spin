@@ -149,6 +149,26 @@ export default function NowPlaying() {
 
       <Link
         to="/"
+        aria-label="Close now playing"
+        title="Close"
+        className="fixed top-4 right-4 flex items-center justify-center w-10 h-10 rounded-full border border-(--color-fg-tertiary) text-(--color-fg-secondary) hover:text-(--color-fg) hover:border-(--color-fg) transition-colors"
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          aria-hidden
+        >
+          <path d="M3 3l10 10M13 3L3 13" />
+        </svg>
+      </Link>
+
+      <Link
+        to="/"
         className="fixed bottom-4 right-5 text-sm text-(--color-fg-tertiary) hover:text-(--color-fg)"
       >
         {siteTitle}
