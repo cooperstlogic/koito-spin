@@ -122,3 +122,20 @@ func Normalize(s string) string {
 	}
 	return b.String()
 }
+
+// ArtistKey is the key two spellings of one artist share: Normalize, then
+// drop a leading "The" and the spaces, so "Belle & Sebastian" and "Belle and
+// Sebastian", "The Allman Brothers Band" and "Allman Brothers Band", and
+// "Booker T. & the MG's" and "Booker T. and the M.G.s" each get one key.
+// It is empty when the name has no letters or digits ("!!!"), and such names
+// only match exactly. "The" stays when nothing or only "the" follows it, so
+// "The" and "The The" keep keys of their own.
+// koito-spin: keys are stored in artist_aliases.spelling_key; after changing
+// this, set them back to NULL so they are recomputed.
+func ArtistKey(name string) string {
+	n := Normalize(name)
+	if rest := strings.TrimPrefix(n, "the "); rest != n && rest != "the" {
+		n = rest
+	}
+	return strings.ReplaceAll(n, " ", "")
+}

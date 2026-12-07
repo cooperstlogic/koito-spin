@@ -280,10 +280,17 @@ func matchArtistsByNames(ctx context.Context, names []string, existing []*models
 			continue
 		}
 		a, err := d.GetArtist(ctx, db.GetArtistOpts{
-			Name: name,
+			Name:          name,
+			MatchSpelling: true,
 		})
 		if err == nil {
 			l.Debug().Msgf("Artist '%s' found in DB", name)
+			rememberSpelling(ctx, d, a, name)
+			// koito-spin: two spellings of one artist in the same scrobble
+			// find the same artist; credit it once.
+			if artistExistsByID(a.ID, existing) || artistExistsByID(a.ID, result) {
+				continue
+			}
 			result = append(result, a)
 			continue
 		}
@@ -315,6 +322,25 @@ func matchArtistsByNames(ctx context.Context, names []string, existing []*models
 		}
 	}
 	return result, nil
+}
+
+// rememberSpelling saves name as an alias of a when the lookup found a by a
+// spelling-insensitive match (koito-spin), so the artist page lists the
+// spelling and the next lookup matches it exactly.
+func rememberSpelling(ctx context.Context, d db.ArtistStore, a *models.Artist, name string) {
+	name = strings.TrimSpace(name)
+	if name == "" || slices.Contains(a.Aliases, name) || a.Name == name {
+		return
+	}
+	if err := d.SaveArtistAliases(ctx, a.ID, []string{name}, "Spelling"); err != nil {
+		logger.FromContext(ctx).Warn().AnErr("error", err).Msgf("Failed to save '%s' as an alias of artist '%s'", name, a.Name)
+		return
+	}
+	a.Aliases = append(a.Aliases, name)
+}
+
+func artistExistsByID(id int32, artists []*models.Artist) bool {
+	return slices.ContainsFunc(artists, func(a *models.Artist) bool { return a.ID == id })
 }
 
 func artistExists(name string, artists []*models.Artist) bool {
