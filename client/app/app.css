@@ -223,9 +223,23 @@ button.period-selector:hover {
   color: var(--color-fg-secondary);
 }
 button.period-selector:disabled,
-button.period-selector[disabled]:hover {
+button.period-selector[disabled]:hover,
+button.period-selector[aria-pressed="true"] {
   color: var(--color-fg);
   text-decoration-color: var(--color-primary);
+  cursor: default;
+}
+
+button.period-step {
+  color: var(--color-fg-secondary);
+  padding: 0.25rem;
+}
+button.period-step:hover {
+  color: var(--color-fg);
+}
+button.period-step:disabled {
+  color: var(--color-fg-tertiary);
+  opacity: 0.4;
   cursor: default;
 }
 

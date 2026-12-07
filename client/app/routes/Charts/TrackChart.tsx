@@ -1,16 +1,12 @@
 import TopItemList from "~/components/TopItemList";
-import ChartLayout from "./ChartLayout";
+import ChartLayout, { chartApiParams } from "./ChartLayout";
 import { useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { type Track, type PaginatedResponse, type Ranked } from "api/api";
 
 export async function clientLoader({ request }: LoaderFunctionArgs) {
-  const url = new URL(request.url);
-  const page = url.searchParams.get("page") || "0";
-  url.searchParams.set("page", page);
+  const params = chartApiParams(request, "day");
 
-  const res = await fetch(
-    `/apis/web/v1/top/tracks?${url.searchParams.toString()}`,
-  );
+  const res = await fetch(`/apis/web/v1/top/tracks?${params.toString()}`);
   if (!res.ok) {
     throw new Response("Failed to load top tracks", { status: 500 });
   }

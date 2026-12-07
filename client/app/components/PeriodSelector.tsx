@@ -4,12 +4,16 @@ interface Props {
   setter: Function;
   current: string;
   disableCache?: boolean;
+  // Keep the selected period clickable (on Last Played it returns to the
+  // current day, week, month or year after stepping back).
+  reselectable?: boolean;
 }
 
 export default function PeriodSelector({
   setter,
   current,
   disableCache = false,
+  reselectable = false,
 }: Props) {
   const periods = ["day", "week", "month", "year", "all_time"];
 
@@ -52,7 +56,7 @@ export default function PeriodSelector({
               p === current ? "color-fg" : "color-fg-tertiary"
             } ${i !== periods.length - 1 ? "pr-8" : ""}`}
             onClick={() => setPeriod(p)}
-            disabled={p === current}
+            disabled={p === current && !reselectable}
             aria-pressed={p === current}
           >
             {periodDisplay(p)}

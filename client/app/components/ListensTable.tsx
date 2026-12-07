@@ -112,9 +112,19 @@ export default function ListensTable({
             </td>
             <td className="hidden sm:table">
               <button
-                onClick={() => onDelete(item)}
-                className="absolute top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity text-(--color-fg-tertiary) hover:text-(--color-error)"
-                aria-label="Delete"
+                onClick={() => {
+                  const when = new Date(item.time).toLocaleString();
+                  if (
+                    window.confirm(
+                      `Delete this listen of "${item.track.title}" (${when})?`,
+                    )
+                  ) {
+                    onDelete(item);
+                  }
+                }}
+                className="absolute top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-(--color-fg-tertiary) hover:text-(--color-error)"
+                aria-label={`Delete listen of ${item.track.title}`}
+                title="Delete listen"
                 hidden={!user}
               >
                 ×
