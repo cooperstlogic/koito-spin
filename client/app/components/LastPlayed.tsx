@@ -111,7 +111,6 @@ export default function LastPlays(props: Props) {
   return (
     <div className={`text-[13px] sm:text-[15px] ${sizeClasses}`}>
       <CardHeader to={`/listens?period=all_time${params}`}>{header}</CardHeader>
-      {listens.length < 1 && "Nothing to show"}
       {listens.length < 1 ? (
         "Nothing to show"
       ) : (

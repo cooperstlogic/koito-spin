@@ -1,22 +1,29 @@
-import ChartLayout from "./ChartLayout";
-import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
+import ChartLayout, { chartApiParams } from "./ChartLayout";
+import {
+  redirect,
+  useLoaderData,
+  type LoaderFunctionArgs,
+} from "react-router";
 import { deleteListen, type Listen, type PaginatedResponse } from "api/api";
-import { timeSince } from "~/utils/utils";
-import ArtistLinks from "~/components/ArtistLinks";
 import { useState } from "react";
-import { useAppContext } from "~/providers/AppProvider";
 import ListensTable from "~/components/ListensTable";
+import { calendarFromPeriod } from "~/utils/listenRange";
 
 export async function clientLoader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
-  const page = url.searchParams.get("page") || "0";
-  url.searchParams.set("page", page);
+  // Last Played shows calendar periods; a rolling period from an old link
+  // means the day, week, month or year that contains today.
+  const calendar = calendarFromPeriod(url.searchParams);
+  if (calendar) {
+    throw redirect(`${url.pathname}?${calendar.toString()}`);
+  }
 
-  const res = await fetch(
-    `/apis/web/v1/listens?${url.searchParams.toString()}`,
-  );
+  // With no period, show the most recent listens.
+  const params = chartApiParams(request, "all_time");
+
+  const res = await fetch(`/apis/web/v1/listens?${params.toString()}`);
   if (!res.ok) {
-    throw new Response("Failed to load top tracks", { status: 500 });
+    throw new Response("Failed to load listens", { status: 500 });
   }
 
   const listens: PaginatedResponse<Listen> = await res.json();
@@ -28,17 +35,14 @@ export default function Listens() {
     listens: PaginatedResponse<Listen>;
   }>();
 
-  const [items, setItems] = useState<Listen[] | null>(null);
-  const { user } = useAppContext();
+  // Listens deleted on this page, hidden until the next load.
+  const [deleted, setDeleted] = useState<Set<string>>(new Set());
 
   const handleDelete = async (listen: Listen) => {
-    if (!initialData) return;
     try {
       const res = await deleteListen(listen);
-      if (res.ok || (res.status >= 200 && res.status < 300)) {
-        setItems((prev) =>
-          (prev ?? initialData.items).filter((i) => i.time !== listen.time),
-        );
+      if (res.ok) {
+        setDeleted((prev) => new Set(prev).add(listen.time));
       } else {
         console.error("Failed to delete listen:", res.status);
       }
@@ -47,15 +51,15 @@ export default function Listens() {
     }
   };
 
-  const listens = items ?? initialData.items;
-
   return (
     <ChartLayout
       title="Last Played"
       initialData={initialData}
       endpoint="listens"
-      render={({ data, page, onNext, onPrev }) => (
-        <div className="flex flex-col gap-5 text-sm md:text-[16px] w-11/12 max-w-[1000px]">
+      calendar
+      render={({ data, page, onNext, onPrev, onFirst }) => {
+        const listens = data.items.filter((l) => !deleted.has(l.time));
+        const pager = (page > 1 || data.has_next_page) && (
           <div className="flex gap-15 mx-auto">
             <button className="default" onClick={onPrev} disabled={page <= 1}>
               Prev
@@ -68,23 +72,39 @@ export default function Listens() {
               Next
             </button>
           </div>
-          <div>
-            <ListensTable listens={data.items} onDelete={handleDelete} />
+        );
+
+        if (data.items.length === 0) {
+          return (
+            <div className="flex flex-col gap-4 text-sm md:text-[16px] w-11/12 max-w-[1000px]">
+              {page > 1 ? (
+                <>
+                  <p className="text-(--color-fg-secondary)">
+                    No more listens in this period.
+                  </p>
+                  <button className="default w-fit px-0!" onClick={onFirst}>
+                    ← Back to the first page
+                  </button>
+                </>
+              ) : (
+                <p className="text-(--color-fg-secondary)">
+                  No listens in this period.
+                </p>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div className="flex flex-col gap-5 text-sm md:text-[16px] w-11/12 max-w-[1000px]">
+            {pager}
+            <div>
+              <ListensTable listens={listens} onDelete={handleDelete} />
+            </div>
+            {pager}
           </div>
-          <div className="flex gap-15 mx-auto">
-            <button className="default" onClick={onPrev} disabled={page === 0}>
-              Prev
-            </button>
-            <button
-              className="default"
-              onClick={onNext}
-              disabled={!data.has_next_page}
-            >
-              Next
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      }}
     />
   );
 }
