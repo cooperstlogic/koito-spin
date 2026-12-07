@@ -11,6 +11,7 @@ import (
 	"github.com/gabehf/koito/internal/catalog"
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/models"
+	"github.com/gabehf/koito/internal/trackmatch"
 	"github.com/gabehf/koito/internal/utils"
 	"github.com/google/uuid"
 )
@@ -29,6 +30,9 @@ func (s *Sqlite) GetTrack(ctx context.Context, opts db.GetTrackOpts) (*models.Tr
 		opts.ID = id
 	} else if len(opts.ArtistIDs) > 0 && opts.ReleaseID != 0 {
 		id, err := s.trackByTrackInfo(ctx, opts.Title, opts.ReleaseID, opts.ArtistIDs)
+		if errors.Is(err, sql.ErrNoRows) && opts.MatchSpelling {
+			id, err = s.trackIDBySpelling(ctx, opts.Title, opts.ReleaseID, opts.ArtistIDs)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("GetTrack: by track info: %w", db.ErrNotFound)
 		}
@@ -123,6 +127,42 @@ func (s *Sqlite) trackByTrackInfo(ctx context.Context, title string, releaseID i
 
 	var id int32
 	return id, s.db.QueryRowContext(ctx, query, args...).Scan(&id)
+}
+
+// trackIDBySpelling finds a track on the album, by all of the artists, with
+// title as an alias, exactly or by spelling key (trackmatch.TrackKey), so "My
+// Sweet Lord (2014 Remaster)" finds "My Sweet Lord - 2014 Remaster"
+// (koito-spin). If several tracks match, it prefers one with a MusicBrainz
+// ID, then the most played, then the oldest. It returns sql.ErrNoRows when
+// nothing matches.
+func (s *Sqlite) trackIDBySpelling(ctx context.Context, title string, releaseID int32, artistIDs []int32) (int32, error) {
+	if len(artistIDs) == 0 {
+		return 0, errors.New("trackIDBySpelling: no artist IDs provided")
+	}
+	if err := s.fillSpellingKeys(ctx, "track_aliases", trackmatch.TrackKey); err != nil {
+		return 0, err
+	}
+	match, args := spellingMatch("ta", []string{title}, trackmatch.TrackKey)
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(artistIDs)), ",")
+	query := `
+		SELECT ta.track_id
+		FROM track_aliases ta
+		JOIN tracks t ON t.id = ta.track_id
+		JOIN artist_tracks at2 ON at2.track_id = ta.track_id
+		WHERE t.release_id = ? AND (` + match + `) AND at2.artist_id IN (` + placeholders + `)
+		GROUP BY ta.track_id
+		HAVING COUNT(DISTINCT at2.artist_id) = ?
+		ORDER BY t.musicbrainz_id IS NULL,
+		         (SELECT COUNT(*) FROM listens l WHERE l.track_id = ta.track_id) DESC,
+		         ta.track_id
+		LIMIT 1`
+	all := append([]any{releaseID}, args...)
+	for _, id := range artistIDs {
+		all = append(all, id)
+	}
+	all = append(all, len(artistIDs))
+	var id int32
+	return id, s.db.QueryRowContext(ctx, query, all...).Scan(&id)
 }
 
 func (s *Sqlite) SaveTrack(ctx context.Context, opts db.SaveTrackOpts) (*models.Track, error) {
@@ -600,6 +640,9 @@ func (s *Sqlite) GetTopTracksPaginated(ctx context.Context, opts db.GetItemsOpts
 }
 
 func (s *Sqlite) MergeTracks(ctx context.Context, fromId, toId int32) error {
+	if fromId == toId {
+		return errors.New("MergeTracks: cannot merge a track into itself")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("MergeTracks: BeginTx: %w", err)
@@ -673,8 +716,33 @@ func (s *Sqlite) MergeTracks(ctx context.Context, fromId, toId int32) error {
 		}
 	}
 
+	// koito-spin: keep the merged track's titles as aliases of the target, so
+	// a later scrobble spelled the old way finds the target, and its length
+	// if the target has none.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO track_aliases (track_id, alias, source, is_primary)
+		SELECT ?, alias, source, 0 FROM track_aliases WHERE track_id = ?`,
+		toId, fromId); err != nil {
+		return fmt.Errorf("MergeTracks: copy aliases: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tracks SET duration = (SELECT duration FROM tracks WHERE id = ?)
+		WHERE id = ? AND duration = 0`, fromId, toId); err != nil {
+		return fmt.Errorf("MergeTracks: copy duration: %w", err)
+	}
+	var fromMbid sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT musicbrainz_id FROM tracks WHERE id = ?`, fromId).Scan(&fromMbid); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("MergeTracks: from mbid: %w", err)
+	}
+
 	if err := cleanOrphanedEntries(ctx, tx); err != nil {
 		return fmt.Errorf("MergeTracks: clean: %w", err)
+	}
+	// koito-spin: and its MusicBrainz ID, if the target has none (only once
+	// the cleanup has deleted the merged track: MusicBrainz IDs are unique).
+	if err := moveMbid(ctx, tx, "tracks", fromMbid, toId); err != nil {
+		return fmt.Errorf("MergeTracks: %w", err)
 	}
 	return tx.Commit()
 }

@@ -82,12 +82,14 @@ func matchTrackByTrackInfo(ctx context.Context, d db.TrackStore, opts AssociateT
 	l := logger.FromContext(ctx)
 	// try provided track title
 	track, err := d.GetTrack(ctx, db.GetTrackOpts{
-		Title:     opts.TrackName,
-		ReleaseID: opts.AlbumID,
-		ArtistIDs: opts.ArtistIDs,
+		Title:         opts.TrackName,
+		ReleaseID:     opts.AlbumID,
+		ArtistIDs:     opts.ArtistIDs,
+		MatchSpelling: true,
 	})
 	if err == nil {
 		l.Debug().Msgf("Track '%s' found by title, release and artist match", track.Title)
+		rememberTitle(ctx, track.ID, track.Title, opts.TrackName, d.SaveTrackAliases)
 		return track, nil
 	} else if !errors.Is(err, db.ErrNotFound) {
 		return nil, fmt.Errorf("matchTrackByTrackInfo: %w", err)

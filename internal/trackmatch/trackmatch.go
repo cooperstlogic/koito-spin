@@ -139,3 +139,51 @@ func ArtistKey(name string) string {
 	}
 	return strings.ReplaceAll(n, " ", "")
 }
+
+// AlbumKey is the key two spellings of one album title share: Normalize
+// without the spaces, so "Power, Corruption & Lies" and "Power corruption and
+// lies", "Déjà Vu" and "Deja Vu", or "To Where the Wild Things Are" and "To
+// Where The Wild Things Are..." each get one key. Unlike ArtistKey it keeps a
+// leading "The". It is empty when the title has no letters or digits (">>"),
+// and such titles only match exactly.
+// koito-spin: keys are stored in release_aliases.spelling_key; after changing
+// this, set them back to NULL so they are recomputed.
+func AlbumKey(title string) string {
+	return strings.ReplaceAll(Normalize(title), " ", "")
+}
+
+// TrackKey is the key two spellings of one track title share: AlbumKey after
+// dropping a note that only says the recording was remastered ("- 2014
+// Remaster", "(Remastered 2009)", "- 2004 Digital Remaster"). A remaster is
+// the same recording, so "My Sweet Lord - 2014 Remaster", "My Sweet Lord (2014
+// Remaster)" and "My Sweet Lord" get one key. Every other note stays part of
+// the key, punctuation aside: "Song (Live)", "Song - Mono Version", "Song -
+// 2014 Mix" and "Song - 1965 Version" are other recordings, and "Part 1" and
+// "Part 2" or "Old Man" and "Old Man Blues" are other songs. Every note it
+// drops, TitlesMatch ignores too (TitlesMatch also ignores mono, stereo, mix
+// and year notes, which is right for finding a song elsewhere but not for
+// telling two tracks on one album apart).
+// It is empty when the title has no letters or digits.
+// koito-spin: keys are stored in track_aliases.spelling_key; after changing
+// this, set them back to NULL so they are recomputed.
+func TrackKey(title string) string {
+	if k := AlbumKey(StripRemasterNotes(title)); k != "" {
+		return k
+	}
+	return AlbumKey(title)
+}
+
+var (
+	// A note that says nothing but "remastered", with a year, "digital" or
+	// "version" around it. Narrower than reissueWords: "mono", "stereo",
+	// "mix" or a year alone can mean a different recording.
+	remasterWords   = `(?:(?:\d{4}|digital(?:ly)?)\s+)*remaster(?:ed)?(?:\s+(?:\d{4}|version))*`
+	remasterBracket = regexp.MustCompile(`(?i)\s*[\(\[]\s*` + remasterWords + `\s*[\)\]]`)
+	remasterDash    = regexp.MustCompile(`(?i)\s+[-–—]\s+` + remasterWords + `\s*$`)
+)
+
+// StripRemasterNotes drops notes that only say a recording was remastered.
+func StripRemasterNotes(s string) string {
+	s = remasterBracket.ReplaceAllString(s, "")
+	return remasterDash.ReplaceAllString(s, "")
+}

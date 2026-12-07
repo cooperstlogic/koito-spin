@@ -14,6 +14,10 @@ type GetAlbumOpts struct {
 	Title         string
 	Titles        []string
 	Image         uuid.UUID
+	// koito-spin: with ArtistID and Title, when no album of that artist has
+	// Title as its title, also match any of its albums' aliases exactly or by
+	// spelling (trackmatch.AlbumKey: case, accents, "&"/"and", punctuation).
+	MatchSpelling bool
 }
 
 type GetArtistOpts struct {
@@ -33,6 +37,10 @@ type GetTrackOpts struct {
 	Title         string
 	ReleaseID     int32
 	ArtistIDs     []int32
+	// koito-spin: with ReleaseID and ArtistIDs, when no track on that album
+	// has Title as its title, also match any of its tracks' aliases exactly or
+	// by spelling (trackmatch.TrackKey: AlbumKey, ignoring remaster notes).
+	MatchSpelling bool
 }
 
 type SaveTrackOpts struct {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/gabehf/koito/imagecache"
 	"github.com/gabehf/koito/internal/db"
@@ -191,11 +192,13 @@ func matchAlbumByTitle(ctx context.Context, d db.AlbumStore, opts AssociateAlbum
 	}
 
 	a, err := d.GetAlbum(ctx, db.GetAlbumOpts{
-		Title:    releaseName,
-		ArtistID: opts.Artists[0].ID,
+		Title:         releaseName,
+		ArtistID:      opts.Artists[0].ID,
+		MatchSpelling: true,
 	})
 	if err == nil {
 		l.Debug().Msgf("Found album '%s' by artist and title", a.Title)
+		rememberTitle(ctx, a.ID, a.Title, releaseName, d.SaveAlbumAliases)
 		if a.MbzID == nil && opts.ReleaseMbzID != uuid.Nil {
 			l.Debug().Msgf("Updating album with id %d with MusicBrainz ID %s", a.ID, opts.ReleaseMbzID)
 			err = d.UpdateAlbum(ctx, db.UpdateAlbumOpts{
@@ -246,4 +249,19 @@ func matchAlbumByTitle(ctx context.Context, d db.AlbumStore, opts AssociateAlbum
 		ID:    a.ID,
 		Title: a.Title,
 	}, nil
+}
+
+// rememberTitle saves title as an alias of the album or track found for it,
+// when it was found by another title (koito-spin): an alias, or a
+// spelling-insensitive match. The album or track page then lists the
+// spelling. Saving an alias it already has changes nothing.
+func rememberTitle(ctx context.Context, id int32, found, title string,
+	save func(ctx context.Context, id int32, aliases []string, source string) error) {
+	title = strings.TrimSpace(title)
+	if title == "" || title == found {
+		return
+	}
+	if err := save(ctx, id, []string{title}, "Spelling"); err != nil {
+		logger.FromContext(ctx).Warn().AnErr("error", err).Msgf("Failed to save '%s' as an alias of '%s'", title, found)
+	}
 }

@@ -90,3 +90,80 @@ func TestArtistKey(t *testing.T) {
 	assert.Equal(t, "the", ArtistKey("The"))
 	assert.NotEqual(t, ArtistKey("The"), ArtistKey("The The"))
 }
+
+func TestAlbumKey(t *testing.T) {
+	// Pairs of album titles found twice under one artist in a real library.
+	same := [][2]string{
+		{"Power corruption and lies", "Power, Corruption & Lies"},
+		{"Songs for Beginners", "Songs For Beginners"},
+		{"Deja Vu", "Déjà Vu"},
+		{"If You Can Believe Your Eyes & Ears", "If You Can Believe Your Eyes and Ears"},
+		{"To Where the Wild Things Are", "To Where The Wild Things Are..."},
+		{"Brotherhood (Collector's Edition)", "Brotherhood [Collector's Edition]"},
+		{"White Light / White Heat", "White Light/White Heat"},
+		{"…And Star Power", "...And Star Power"},
+		{"OK Computer", "O.K. Computer"},
+		{"Is This It", "Is This It?"},
+		{"Nino Rojo", "Niño Rojo"},
+		{"Some Things Just Stick In Your Mind (Singles And Demos 1964 To 1967)", "Some Things Just Stick in Your Mind – Singles and Demos 1964 to 1967"},
+	}
+	for _, p := range same {
+		assert.NotEmpty(t, AlbumKey(p[0]), p[0])
+		assert.Equal(t, AlbumKey(p[0]), AlbumKey(p[1]), "%q vs %q", p[0], p[1])
+	}
+	different := [][2]string{
+		{"The Beatles", "Beatles"}, // unlike artists, a leading "The" counts
+		{"Brotherhood", "Brotherhood (Collector's Edition)"},
+		{"Live at Leeds", "Live at Leeds (Deluxe Edition)"},
+		{"Volume 1", "Volume 2"},
+	}
+	for _, p := range different {
+		assert.NotEqual(t, AlbumKey(p[0]), AlbumKey(p[1]), "%q vs %q", p[0], p[1])
+	}
+	for _, s := range []string{">>", ">>>", ">>>>", "..."} {
+		assert.Empty(t, AlbumKey(s), s)
+	}
+}
+
+func TestTrackKey(t *testing.T) {
+	// Pairs of track titles found twice on one album in a real library.
+	same := [][2]string{
+		{"My Sweet Lord - 2014 Remaster", "My Sweet Lord (2014 Remaster)"},
+		{"Blackman's Word - aka Black Man's Pride", "Blackman's Word (aka Black Man's Pride)"},
+		{"Meepy Morp - Reprise", "Meepy Morp (Reprise)"},
+		{"Oxygen / Aux Send", "Oxygen/Auxsend"},
+		// Remaster notes fold into the title: a remaster is the same recording.
+		{"Ripple - 2001 Remaster", "Ripple"},
+		{"Close to Me - 2006 Remaster", "Close To Me - Remastered"},
+		{"On Some Faraway Beach - 2004 Digital Remaster", "On Some Faraway Beach"},
+		{"Paris 1919 - Remastered 2024", "Paris 1919"},
+		{"Bang a Gong (Get It On) - 2003 Remaster", "Bang a Gong (Get It On) - Remastered Version"},
+		{"West End Girls - 2018 Remaster", "West End Girls - 2001 Remaster"},
+		{"God Only Knows (Remastered 1996)", "God Only Knows"},
+	}
+	for _, p := range same {
+		assert.NotEmpty(t, TrackKey(p[0]), p[0])
+		assert.Equal(t, TrackKey(p[0]), TrackKey(p[1]), "%q vs %q", p[0], p[1])
+	}
+	// Other versions and other songs, several of them on one album in the
+	// same library: mono and stereo, a new mix, an earlier take.
+	different := [][2]string{
+		{"Song", "Song (Live)"},
+		{"Song (Live)", "Song (Demo)"},
+		{"Song - Part 1", "Song - Part 2"},
+		{"Old Man", "Old Man Blues"},
+		{"Time of the Season - Mono Version", "Time of the Season"},
+		{"Walk, Don't Run - Stereo", "Walk, Don't Run"},
+		{"She's Not There - Mono Remastered", "She's Not There"},
+		{"Nivram - Stereo; 1999 Remaster", "Nivram"},
+		{"What Is Life - 2014 Mix", "What Is Life"},
+		{"Night Lights - 1965 Version", "Night Lights"},
+		{"Whole Lot Of Bs - 1972 Version", "Whole Lot of BS"},
+	}
+	for _, p := range different {
+		assert.NotEqual(t, TrackKey(p[0]), TrackKey(p[1]), "%q vs %q", p[0], p[1])
+	}
+	assert.Empty(t, TrackKey(">>"))
+	assert.Equal(t, "remastered", TrackKey("Remastered"), "a title that is only a note keeps it")
+	assert.Equal(t, "remastered", TrackKey("(Remastered)"))
+}

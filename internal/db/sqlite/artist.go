@@ -152,44 +152,7 @@ func (s *Sqlite) artistIDByName(ctx context.Context, name string, matchSpelling 
 // none yet: all of them after the migration, then only aliases added since
 // the last lookup. Names with no letters or digits get an empty key.
 func (s *Sqlite) fillArtistSpellingKeys(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT rowid, alias FROM artist_aliases WHERE spelling_key IS NULL`)
-	if err != nil {
-		return fmt.Errorf("fillArtistSpellingKeys: %w", err)
-	}
-	type unkeyed struct {
-		rowid int64
-		alias string
-	}
-	var todo []unkeyed
-	for rows.Next() {
-		var u unkeyed
-		if err := rows.Scan(&u.rowid, &u.alias); err != nil {
-			rows.Close()
-			return fmt.Errorf("fillArtistSpellingKeys: %w", err)
-		}
-		todo = append(todo, u)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("fillArtistSpellingKeys: %w", err)
-	}
-	if len(todo) == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("fillArtistSpellingKeys: BeginTx: %w", err)
-	}
-	defer tx.Rollback()
-	for _, u := range todo {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE artist_aliases SET spelling_key = ? WHERE rowid = ?`,
-			trackmatch.ArtistKey(u.alias), u.rowid); err != nil {
-			return fmt.Errorf("fillArtistSpellingKeys: %w", err)
-		}
-	}
-	return tx.Commit()
+	return s.fillSpellingKeys(ctx, "artist_aliases", trackmatch.ArtistKey)
 }
 
 func (s *Sqlite) SaveArtist(ctx context.Context, opts db.SaveArtistOpts) (*models.Artist, error) {
