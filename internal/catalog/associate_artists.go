@@ -14,6 +14,7 @@ import (
 	"github.com/gabehf/koito/internal/logger"
 	"github.com/gabehf/koito/internal/mbz"
 	"github.com/gabehf/koito/internal/models"
+	"github.com/gabehf/koito/internal/trackmatch"
 	"github.com/google/uuid"
 )
 
@@ -295,6 +296,21 @@ func matchArtistsByNames(ctx context.Context, names []string, existing []*models
 			continue
 		}
 		if errors.Is(err, db.ErrNotFound) {
+			// koito-spin: a credit of artists that already exist ("Courtney
+			// Barnett & Kurt Vile") goes to each of them.
+			parts, err := splitKnownCredit(ctx, d, name)
+			if err != nil {
+				return nil, fmt.Errorf("matchArtistsByNames: %w", err)
+			}
+			if parts != nil {
+				l.Debug().Msgf("Artist credit '%s' split into %d existing artists", name, len(parts))
+				for _, a := range parts {
+					if !artistExistsByID(a.ID, existing) && !artistExistsByID(a.ID, result) {
+						result = append(result, a)
+					}
+				}
+				continue
+			}
 			var imgid uuid.UUID
 			imgUrl, err := images.GetArtistImage(ctx, images.ArtistImageOpts{
 				Aliases: []string{name},
@@ -361,4 +377,42 @@ func artistExistsByMbzID(id uuid.UUID, artists []*models.Artist) bool {
 		}
 	}
 	return false
+}
+
+// splitKnownCredit returns the artists of a collaboration credit when every
+// part of it is an existing artist (koito-spin; see trackmatch.SplitCredit),
+// else nil. Each part found by another spelling keeps that spelling as an
+// alias.
+func splitKnownCredit(ctx context.Context, d db.ArtistStore, credit string) ([]*models.Artist, error) {
+	found := map[string]*models.Artist{}
+	var lookupErr error
+	parts := trackmatch.SplitCredit(credit, func(part string) bool {
+		if lookupErr != nil {
+			return false
+		}
+		a, err := d.GetArtist(ctx, db.GetArtistOpts{Name: part, MatchSpelling: true})
+		if err != nil {
+			if !errors.Is(err, db.ErrNotFound) {
+				lookupErr = err
+			}
+			return false
+		}
+		found[part] = a
+		return true
+	})
+	if lookupErr != nil {
+		return nil, fmt.Errorf("splitKnownCredit: %w", lookupErr)
+	}
+	if parts == nil {
+		return nil, nil
+	}
+	out := make([]*models.Artist, 0, len(parts))
+	for _, p := range parts {
+		a := found[p]
+		rememberSpelling(ctx, d, a, p)
+		if !artistExistsByID(a.ID, out) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }

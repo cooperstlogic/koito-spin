@@ -675,3 +675,69 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 	}
 	return tx.Commit()
 }
+
+// SplitArtist gives the tracks and albums of artist fromId to each of toIds
+// and deletes fromId (koito-spin: a collaboration credit stored as one
+// artist, "Courtney Barnett & Kurt Vile"). Listens stay on their tracks. The
+// first artist takes fromId's place as primary artist; the others are added
+// as featured artists. fromId's names are not kept: a later scrobble with the
+// same credit is split again by the catalog's credit lookup.
+func (s *Sqlite) SplitArtist(ctx context.Context, fromId int32, toIds []int32) error {
+	if len(toIds) < 2 {
+		return errors.New("SplitArtist: need at least two artists to split into")
+	}
+	seen := map[int32]bool{}
+	for _, id := range toIds {
+		if id == fromId {
+			return errors.New("SplitArtist: cannot split an artist into itself")
+		}
+		if seen[id] {
+			return errors.New("SplitArtist: the same artist is named twice")
+		}
+		seen[id] = true
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("SplitArtist: BeginTx: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, id := range append([]int32{fromId}, toIds...) {
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM artists WHERE id = ?`, id).Scan(&one); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("SplitArtist: artist %d: %w", id, db.ErrNotFound)
+			}
+			return fmt.Errorf("SplitArtist: artist %d: %w", id, err)
+		}
+	}
+	for i, id := range toIds {
+		primary := `is_primary`
+		if i > 0 {
+			primary = `0`
+		}
+		// Add the new rows before removing fromId's, so the orphan-release
+		// trigger never sees a release without an artist.
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO artist_tracks (artist_id, track_id, is_primary)
+			SELECT ?, track_id, `+primary+` FROM artist_tracks WHERE artist_id = ?
+			ON CONFLICT (artist_id, track_id) DO UPDATE SET is_primary = MAX(is_primary, excluded.is_primary)`,
+			id, fromId); err != nil {
+			return fmt.Errorf("SplitArtist: tracks: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO artist_releases (artist_id, release_id, is_primary)
+			SELECT ?, release_id, `+primary+` FROM artist_releases WHERE artist_id = ?
+			ON CONFLICT (artist_id, release_id) DO UPDATE SET is_primary = MAX(is_primary, excluded.is_primary)`,
+			id, fromId); err != nil {
+			return fmt.Errorf("SplitArtist: releases: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM artists WHERE id = ?`, fromId); err != nil {
+		return fmt.Errorf("SplitArtist: delete: %w", err)
+	}
+	if err := cleanOrphanedEntries(ctx, tx); err != nil {
+		return fmt.Errorf("SplitArtist: clean: %w", err)
+	}
+	return tx.Commit()
+}
