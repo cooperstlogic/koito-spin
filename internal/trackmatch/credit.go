@@ -8,9 +8,12 @@ import (
 // koito-spin: collaboration credits ("Courtney Barnett & Kurt Vile").
 
 // splitCreditSeparators are the joins a credit of several artists uses:
-// "&", "and", ",", "/", ";", "+", "x", "with", "vs." and "feat.".
+// "&", "and", ",", "/", ";", "+", "x", "with", "vs." and "feat.". All but ";"
+// need a space after them, and all but "," and ";" a space before, so
+// "AC/DC" and "Ke$ha,Too" stay whole; a comma before "The" doesn't count
+// either ("Tyler, The Creator"; see SplitCredit).
 var splitCreditSeparators = regexp.MustCompile(
-	`(?i)\s*[,/;]\s*|\s+(?:&|and|\+|x|with|vs\.?|feat\.?|ft\.?|featuring)\s+`)
+	`(?i)\s*;\s*|\s*,\s+|\s+(?:/|&|and|\+|x|with|vs\.?|feat\.?|ft\.?|featuring)\s+`)
 
 // maxCreditWords bounds the lookups SplitCredit makes (one per run of
 // words), so a long name with many separators stays cheap.
@@ -27,7 +30,14 @@ const maxCreditWords = 8
 // parts. known is called at most once per candidate part.
 func SplitCredit(credit string, known func(string) bool) []string {
 	credit = strings.TrimSpace(credit)
-	seps := splitCreditSeparators.FindAllStringIndex(credit, -1)
+	var seps [][]int
+	for _, s := range splitCreditSeparators.FindAllStringIndex(credit, -1) {
+		if strings.Contains(credit[s[0]:s[1]], ",") &&
+			strings.HasPrefix(strings.ToLower(credit[s[1]:]), "the ") {
+			continue // "Tyler, The Creator"
+		}
+		seps = append(seps, s)
+	}
 	if len(seps) == 0 || len(seps)+1 > maxCreditWords {
 		return nil
 	}

@@ -27,6 +27,11 @@ type AssociateArtistsOpts struct {
 	Mbzc          mbz.MusicBrainzCaller
 
 	SkipCacheImage bool
+
+	// noCreditSplit keeps names whole (koito-spin): set when the names came
+	// with MusicBrainz IDs, which say each name is one artist, and for the
+	// names given to SplitArtist.
+	noCreditSplit bool
 }
 
 func AssociateArtists(ctx context.Context, d db.ArtistStore, opts AssociateArtistsOpts) ([]*models.Artist, error) {
@@ -90,6 +95,16 @@ func matchArtistsByMBIDMappings(ctx context.Context, d db.ArtistStore, opts Asso
 		}
 		if !errors.Is(err, db.ErrNotFound) {
 			return nil, fmt.Errorf("matchArtistsByMBIDMappings: %w", err)
+		}
+		// koito-spin: an artist with this ID that was split into its artists.
+		parts, err := savedCreditSplit(ctx, d, db.CreditByMbid(a.Mbid))
+		if err != nil {
+			return nil, fmt.Errorf("matchArtistsByMBIDMappings: %w", err)
+		}
+		if parts != nil {
+			l.Debug().Msgf("MusicBrainz ID of '%s' was split into %d artists", a.Artist, len(parts))
+			result = appendNewArtists(result, nil, parts)
+			continue
 		}
 
 		artist, err = d.GetArtist(ctx, db.GetArtistOpts{
@@ -186,6 +201,16 @@ func matchArtistsByMBID(ctx context.Context, d db.ArtistStore, opts AssociateArt
 		if !errors.Is(err, db.ErrNotFound) {
 			return nil, err
 		}
+		// koito-spin: an artist with this ID that was split into its artists.
+		parts, err := savedCreditSplit(ctx, d, db.CreditByMbid(id))
+		if err != nil {
+			return nil, fmt.Errorf("matchArtistsByMBID: %w", err)
+		}
+		if parts != nil {
+			l.Debug().Msgf("MusicBrainz ID %s was split into %d artists", id, len(parts))
+			result = appendNewArtists(result, existing, parts)
+			continue
+		}
 
 		if len(opts.ArtistNames) < 1 {
 			opts.ArtistNames = slices.Concat(opts.ArtistNames, ParseArtists(opts.ArtistName, opts.TrackTitle, cfg.ArtistSeparators()))
@@ -194,6 +219,8 @@ func matchArtistsByMBID(ctx context.Context, d db.ArtistStore, opts AssociateArt
 		a, err = resolveAliasOrCreateArtist(ctx, id, opts.ArtistNames, d, opts)
 		if err != nil {
 			l.Warn().Msg("MusicBrainz unreachable, falling back to artist name matching")
+			// koito-spin: the names came with IDs, so each is one artist.
+			opts.noCreditSplit = true
 			return matchArtistsByNames(ctx, opts.ArtistNames, result, d, opts)
 		}
 
@@ -298,46 +325,55 @@ func matchArtistsByNames(ctx context.Context, names []string, existing []*models
 		if errors.Is(err, db.ErrNotFound) {
 			// koito-spin: a credit of artists that already exist ("Courtney
 			// Barnett & Kurt Vile") goes to each of them.
-			parts, err := splitKnownCredit(ctx, d, name)
+			if !opts.noCreditSplit {
+				parts, err := creditArtists(ctx, d, name)
+				if err != nil {
+					return nil, fmt.Errorf("matchArtistsByNames: %w", err)
+				}
+				if parts != nil {
+					l.Debug().Msgf("Artist credit '%s' split into %d existing artists", name, len(parts))
+					result = appendNewArtists(result, existing, parts)
+					continue
+				}
+			}
+			a, err = createArtistNamed(ctx, d, name, opts)
 			if err != nil {
 				return nil, fmt.Errorf("matchArtistsByNames: %w", err)
 			}
-			if parts != nil {
-				l.Debug().Msgf("Artist credit '%s' split into %d existing artists", name, len(parts))
-				for _, a := range parts {
-					if !artistExistsByID(a.ID, existing) && !artistExistsByID(a.ID, result) {
-						result = append(result, a)
-					}
-				}
-				continue
-			}
-			var imgid uuid.UUID
-			imgUrl, err := images.GetArtistImage(ctx, images.ArtistImageOpts{
-				Aliases: []string{name},
-			})
-			if err == nil && imgUrl != "" {
-				imgid = uuid.New()
-				if !opts.SkipCacheImage {
-					l.Debug().Msg("Downloading artist image from source...")
-					err = imagecache.DownloadImage(imgid, imgUrl)
-					if err != nil {
-						l.Err(err).Msg("Failed to cache image")
-					}
-				}
-			} else if err != nil {
-				l.Debug().AnErr("error", err).Msgf("Failed to get artist images for %s", name)
-			}
-			a, err = d.SaveArtist(ctx, db.SaveArtistOpts{Name: name, Image: imgid, ImageSrc: imgUrl})
-			if err != nil {
-				return nil, fmt.Errorf("matchArtistsByNames: %w", err)
-			}
-			l.Info().Msgf("Created artist '%s' with artist name", name)
 			result = append(result, a)
 		} else {
 			return nil, fmt.Errorf("matchArtistsByNames: %w", err)
 		}
 	}
 	return result, nil
+}
+
+// createArtistNamed creates an artist from a name alone, with an image from
+// the image sources when one is found.
+func createArtistNamed(ctx context.Context, d db.ArtistStore, name string, opts AssociateArtistsOpts) (*models.Artist, error) {
+	l := logger.FromContext(ctx)
+	var imgid uuid.UUID
+	imgUrl, err := images.GetArtistImage(ctx, images.ArtistImageOpts{
+		Aliases: []string{name},
+	})
+	if err == nil && imgUrl != "" {
+		imgid = uuid.New()
+		if !opts.SkipCacheImage {
+			l.Debug().Msg("Downloading artist image from source...")
+			err = imagecache.DownloadImage(imgid, imgUrl)
+			if err != nil {
+				l.Err(err).Msg("Failed to cache image")
+			}
+		}
+	} else if err != nil {
+		l.Debug().AnErr("error", err).Msgf("Failed to get artist images for %s", name)
+	}
+	a, err := d.SaveArtist(ctx, db.SaveArtistOpts{Name: name, Image: imgid, ImageSrc: imgUrl})
+	if err != nil {
+		return nil, fmt.Errorf("createArtistNamed: %w", err)
+	}
+	l.Info().Msgf("Created artist '%s' with artist name", name)
+	return a, nil
 }
 
 // rememberSpelling saves name as an alias of a when the lookup found a by a
@@ -377,6 +413,71 @@ func artistExistsByMbzID(id uuid.UUID, artists []*models.Artist) bool {
 		}
 	}
 	return false
+}
+
+// creditArtists returns the artists of a collaboration credit (koito-spin):
+// the ones it was split into before, else, when every part of it is an
+// existing artist (see trackmatch.SplitCredit), those, saving the split so
+// the next scrobble with the credit needn't look up each part. Each part
+// found by another spelling keeps that spelling as an alias. It returns nil
+// when the credit isn't one.
+func creditArtists(ctx context.Context, d db.ArtistStore, credit string) ([]*models.Artist, error) {
+	key := db.CreditByName(credit)
+	if key == "" {
+		return nil, nil
+	}
+	if parts, err := savedCreditSplit(ctx, d, key); err != nil || parts != nil {
+		return parts, err
+	}
+	parts, err := splitKnownCredit(ctx, d, credit)
+	if err != nil || parts == nil {
+		return nil, err
+	}
+	if len(parts) > 1 {
+		ids := make([]int32, len(parts))
+		for i, a := range parts {
+			ids[i] = a.ID
+		}
+		if err := d.SaveArtistCreditSplit(ctx, key, ids); err != nil {
+			logger.FromContext(ctx).Warn().AnErr("error", err).Msgf("Failed to save the split of credit '%s'", credit)
+		}
+	}
+	return parts, nil
+}
+
+// savedCreditSplit returns the artists a credit was split into before, or
+// nil when it wasn't (or one of them is gone).
+func savedCreditSplit(ctx context.Context, d db.ArtistStore, credit string) ([]*models.Artist, error) {
+	ids, err := d.GetArtistCreditSplit(ctx, credit)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("savedCreditSplit: %w", err)
+	}
+	out := make([]*models.Artist, 0, len(ids))
+	for _, id := range ids {
+		a, err := d.GetArtist(ctx, db.GetArtistOpts{ID: id})
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("savedCreditSplit: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// appendNewArtists appends the artists of add that are in neither result nor
+// existing.
+func appendNewArtists(result, existing, add []*models.Artist) []*models.Artist {
+	for _, a := range add {
+		if !artistExistsByID(a.ID, existing) && !artistExistsByID(a.ID, result) {
+			result = append(result, a)
+		}
+	}
+	return result
 }
 
 // splitKnownCredit returns the artists of a collaboration credit when every

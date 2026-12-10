@@ -56,7 +56,6 @@ func TestSubmitListen_SplitsCreditOfKnownArtists(t *testing.T) {
 		{"Courtney Barnett and Kurt Vile", "Courtney Barnett | Kurt Vile"},
 		{"Courtney Barnett, Kurt Vile", "Courtney Barnett | Kurt Vile"},
 		{"Courtney Barnett / Kurt Vile", "Courtney Barnett | Kurt Vile"},
-		{"Courtney Barnett/Kurt Vile", "Courtney Barnett | Kurt Vile"},
 		{"Courtney Barnett + Kurt Vile", "Courtney Barnett | Kurt Vile"},
 		{"Courtney Barnett x Kurt Vile", "Courtney Barnett | Kurt Vile"},
 		{"Courtney Barnett with Kurt Vile", "Courtney Barnett | Kurt Vile"},
@@ -156,6 +155,49 @@ func TestSubmitListen_CreditWithMbidMappingIsNotSplit(t *testing.T) {
 		"a MusicBrainz ID says the credit is one artist")
 }
 
+func TestSubmitListen_CreditWithMbidIsNotSplitWhenMusicBrainzIsDown(t *testing.T) {
+	// The mock knows no artist IDs, as when MusicBrainz is unreachable, so
+	// the lookup falls back to the names; an ID still says the name is one
+	// artist.
+	store := newTestDB()
+	submitArtistListen(t, store, "Courtney Barnett", "Avant Gardener")
+	submitArtistListen(t, store, "Kurt Vile", "Pretty Pimpin")
+	require.NoError(t, catalog.SubmitListen(context.Background(), store, catalog.SubmitListenOpts{
+		MbzCaller:    &mbz.MbzMockCaller{},
+		ArtistMbzIDs: []uuid.UUID{uuid.MustParse("00000000-0000-0000-0000-000000000c0d")},
+		ArtistNames:  []string{"Courtney Barnett & Kurt Vile"},
+		Artist:       "Courtney Barnett & Kurt Vile",
+		TrackTitle:   "Over Everything",
+		ReleaseTitle: "Lotta Sea Lice",
+		Time:         time.Now(),
+		UserID:       1,
+	}))
+	assert.Equal(t, "Courtney Barnett & Kurt Vile", creditedTo(t, store, "Over Everything"))
+}
+
+func TestSubmitListen_RemembersSplitCredits(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	submitArtistListen(t, store, "Courtney Barnett", "Avant Gardener")
+	submitArtistListen(t, store, "Kurt Vile", "Pretty Pimpin")
+	submitArtistListen(t, store, "Courtney Barnett & Kurt Vile", "Over Everything")
+	assert.Equal(t, 2, countOf(t, store,
+		`SELECT COUNT(*) FROM artist_credit_splits WHERE credit = ?`, db.CreditByName("Courtney Barnett and Kurt Vile")),
+		"the split is saved under the credit's spelling key")
+
+	// Saved splits are used again...
+	submitArtistListen(t, store, "Courtney Barnett and Kurt Vile", "Continental Breakfast")
+	assert.Equal(t, "Courtney Barnett | Kurt Vile", creditedTo(t, store, "Continental Breakfast"))
+
+	// ...until one of their artists is gone: then the credit is one artist
+	// again, since Kurt Vile no longer exists.
+	kv, err := store.GetArtist(ctx, db.GetArtistOpts{Name: "Kurt Vile"})
+	require.NoError(t, err)
+	require.NoError(t, store.DeleteArtist(ctx, kv.ID))
+	submitArtistListen(t, store, "Courtney Barnett & Kurt Vile", "Outta the Woodwork")
+	assert.Equal(t, "Courtney Barnett & Kurt Vile", creditedTo(t, store, "Outta the Woodwork"))
+}
+
 func TestSplitArtist(t *testing.T) {
 	store := newTestDB()
 	ctx := context.Background()
@@ -223,6 +265,117 @@ func TestSplitArtist_Refuses(t *testing.T) {
 			assert.Equal(t, "Simon & Garfunkel", creditedTo(t, store, "America"))
 		})
 	}
+	assert.Equal(t, 1, countOf(t, store, `SELECT COUNT(*) FROM artists`), "a refused split creates no artist")
 	_, err = catalog.SplitArtist(ctx, store, 9999, []string{"A", "B"})
 	assert.ErrorIs(t, err, db.ErrNotFound)
+}
+
+func TestSplitArtist_RefusesTwoNamesForOneArtist(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	submitArtistListen(t, store, "Belle and Sebastian", "The Boy with the Arab Strap")
+	collab, err := store.SaveArtist(ctx, db.SaveArtistOpts{Name: "Belle & Sebastian & Murdoch"})
+	require.NoError(t, err)
+
+	_, err = catalog.SplitArtist(ctx, store, collab.ID, []string{"Belle and Sebastian", "Belle & Sebastian", "Murdoch"})
+	assert.ErrorIs(t, err, catalog.ErrInvalidSplit)
+	assert.Equal(t, 2, countOf(t, store, `SELECT COUNT(*) FROM artists`), "no artist is created")
+}
+
+func TestSplitArtist_KeepsNamesWhole(t *testing.T) {
+	// Crosby, Stills and Nash exist, Crosby, Stills & Nash doesn't: the name
+	// given still makes one artist.
+	store := newTestDB()
+	ctx := context.Background()
+	for _, a := range []string{"Crosby", "Stills", "Nash"} {
+		submitArtistListen(t, store, a, "Song by "+a)
+	}
+	submitArtistListen(t, store, "Crosby, Stills, Nash & Young", "Ohio")
+	csny, err := store.GetArtist(ctx, db.GetArtistOpts{Name: "Crosby, Stills, Nash & Young"})
+	require.NoError(t, err)
+
+	to, err := catalog.SplitArtist(ctx, store, csny.ID, []string{"Crosby, Stills & Nash", "Neil Young"})
+	require.NoError(t, err)
+	require.Len(t, to, 2)
+	assert.Equal(t, "Crosby, Stills & Nash", to[0].Name)
+	assert.Equal(t, "Crosby, Stills & Nash | Neil Young", creditedTo(t, store, "Ohio"))
+}
+
+func TestSplitArtist_TellsSpellingsApartByExactName(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	beat, err := store.SaveArtist(ctx, db.SaveArtistOpts{Name: "Beat"})
+	require.NoError(t, err)
+	theBeat, err := store.SaveArtist(ctx, db.SaveArtistOpts{Name: "The Beat"})
+	require.NoError(t, err)
+	collab, err := store.SaveArtist(ctx, db.SaveArtistOpts{Name: "Beat vs. The Beat"})
+	require.NoError(t, err)
+
+	to, err := catalog.SplitArtist(ctx, store, collab.ID, []string{"The Beat", "Beat"})
+	require.NoError(t, err)
+	require.Len(t, to, 2)
+	assert.Equal(t, theBeat.ID, to[0].ID)
+	assert.Equal(t, beat.ID, to[1].ID)
+}
+
+func TestSplitArtist_KeepsMusicBrainzID(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	mbid := uuid.MustParse("00000000-0000-0000-0000-000000000b0b")
+	listen := func(title string) catalog.SubmitListenOpts {
+		return catalog.SubmitListenOpts{
+			MbzCaller:          &mbz.MbzMockCaller{},
+			ArtistNames:        []string{"Billy Bragg & Wilco"},
+			Artist:             "Billy Bragg & Wilco",
+			ArtistMbidMappings: []catalog.ArtistMbidMap{{Artist: "Billy Bragg & Wilco", Mbid: mbid}},
+			TrackTitle:         title,
+			ReleaseTitle:       "Mermaid Avenue",
+			Time:               time.Now(),
+			UserID:             1,
+		}
+	}
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("California Stars")))
+	collab, err := store.GetArtist(ctx, db.GetArtistOpts{MusicBrainzID: mbid})
+	require.NoError(t, err)
+
+	_, err = catalog.SplitArtist(ctx, store, collab.ID, []string{"Billy Bragg", "Wilco"})
+	require.NoError(t, err)
+	require.Equal(t, 2, countOf(t, store, `SELECT COUNT(*) FROM artists`))
+
+	// A scrobble with the ID, as a mapping or as a list of IDs, goes to both.
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Way Over Yonder in the Minor Key")))
+	opts := listen("Hesitating Beauty")
+	opts.ArtistMbidMappings = nil
+	opts.ArtistMbzIDs = []uuid.UUID{mbid}
+	require.NoError(t, catalog.SubmitListen(ctx, store, opts))
+	assert.Equal(t, 2, countOf(t, store, `SELECT COUNT(*) FROM artists`), "the split artist came back")
+	assert.Equal(t, "Billy Bragg | Wilco", creditedTo(t, store, "Way Over Yonder in the Minor Key"))
+	assert.Equal(t, "Billy Bragg | Wilco", creditedTo(t, store, "Hesitating Beauty"))
+}
+
+func TestSplitArtist_KeepsAlbumCredits(t *testing.T) {
+	// The credit is an album artist of an album none of its tracks are on
+	// (after an edit or a merge): its artists still get the album.
+	store := newTestDB()
+	ctx := context.Background()
+	submitArtistListen(t, store, "Courtney Barnett", "Avant Gardener")
+	require.NoError(t, catalog.SubmitListen(ctx, store, catalog.SubmitListenOpts{
+		MbzCaller:    &mbz.MbzMockCaller{},
+		ArtistNames:  []string{"Courtney Barnett"},
+		Artist:       "Courtney Barnett",
+		TrackTitle:   "Blue Cheese",
+		ReleaseTitle: "Lotta Sea Lice",
+		Time:         time.Now(),
+		UserID:       1,
+	}))
+	collab, err := store.SaveArtist(ctx, db.SaveArtistOpts{Name: "Courtney Barnett & Kurt Vile"})
+	require.NoError(t, err)
+	album := countOf(t, store, `SELECT id FROM releases_with_title WHERE title = 'Lotta Sea Lice'`)
+	require.NoError(t, store.AddArtistsToAlbum(ctx, db.AddArtistsToAlbumOpts{ArtistIDs: []int32{collab.ID}, AlbumID: int32(album)}))
+
+	to, err := catalog.SplitArtist(ctx, store, collab.ID, []string{"Courtney Barnett", "Kurt Vile"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, countOf(t, store,
+		`SELECT COUNT(*) FROM artist_releases WHERE release_id = ? AND artist_id = ?`, album, to[1].ID),
+		"Kurt Vile is an album artist")
 }

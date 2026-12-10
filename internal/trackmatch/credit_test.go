@@ -13,7 +13,8 @@ func TestSplitCredit(t *testing.T) {
 		"Stevie Ray Vaughan", "Jesu", "Sun Kil Moon", "Mike Bloomfield",
 		"Al Kooper", "Steve Stills", "Iron and Wine", "Ben Bridwell", "Grimes",
 		"Janelle Monáe", "Simon", "Death", "Stills", "Nash", "Earth", "Fire",
-		"Iron", "Wine", "Neil Young + Promise", "Malcolm",
+		"Iron", "Wine", "Neil Young + Promise", "Malcolm", "AC", "DC",
+		"Tyler", "The Creator",
 	}
 	known := func(name string) bool {
 		for _, a := range artists {
@@ -32,7 +33,6 @@ func TestSplitCredit(t *testing.T) {
 		{"Billy Bragg AND Wilco", []string{"Billy Bragg", "Wilco"}},
 		{"Grimes, Janelle Monáe", []string{"Grimes", "Janelle Monáe"}},
 		{"Jesu / Sun Kil Moon", []string{"Jesu", "Sun Kil Moon"}},
-		{"Jesu/Sun Kil Moon", []string{"Jesu", "Sun Kil Moon"}},
 		{"Jesu; Sun Kil Moon", []string{"Jesu", "Sun Kil Moon"}},
 		{"Oscar Peterson Trio With Milt Jackson", []string{"Oscar Peterson Trio", "Milt Jackson"}},
 		{"Albert King with Stevie Ray Vaughan", []string{"Albert King", "Stevie Ray Vaughan"}},
@@ -54,6 +54,12 @@ func TestSplitCredit(t *testing.T) {
 		{"Crosby, Stills & Nash", nil},
 		{"Earth, Wind & Fire", nil},
 		{"Malcolm X", nil},
+		// separators that need spaces
+		{"AC/DC", nil},
+		{"Jesu/Sun Kil Moon", nil},
+		{"Grimes,Janelle Monáe", nil},
+		{"Tyler, The Creator", nil},
+		{"Grimes, The Creator & Kurt Vile", nil},
 		// no separator, or an empty part
 		{"Courtney Barnett", nil},
 		{"Courtney Barnett & ", nil},
