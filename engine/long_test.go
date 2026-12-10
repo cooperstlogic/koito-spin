@@ -394,6 +394,48 @@ func TestMerge_ConflictingListens(t *testing.T) {
 	assert.Equal(t, 404, resp.StatusCode)
 }
 
+// koito-spin: POST /artist/{id}/split
+func TestSplitArtist(t *testing.T) {
+	truncateTestData(t)
+	t.Run("Submit Listens", doSubmitListens)
+
+	resp, err := makeAuthRequest(t, session, "POST", "/apis/web/v1/artist/1/split", strings.NewReader(`{"artists":["Only One"]}`))
+	require.NoError(t, err)
+	assert.Equal(t, 400, resp.StatusCode, "one name is not a split")
+	resp, err = makeAuthRequest(t, session, "POST", "/apis/web/v1/artist/9999/split", strings.NewReader(`{"artists":["A","B"]}`))
+	require.NoError(t, err)
+	assert.Equal(t, 404, resp.StatusCode)
+	resp, err = http.DefaultClient.Post(host()+"/apis/web/v1/artist/1/split", "application/json", strings.NewReader(`{"artists":["A","B"]}`))
+	require.NoError(t, err)
+	assert.Equal(t, 401, resp.StatusCode, "needs a login or API key")
+
+	resp, err = http.DefaultClient.Get(host() + "/apis/web/v1/artist/1")
+	require.NoError(t, err)
+	var before models.Artist
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&before))
+
+	resp, err = makeAuthRequest(t, session, "POST", "/apis/web/v1/artist/1/split", strings.NewReader(`{"artists":["Split Part One","Split Part Two"]}`))
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
+	var parts []models.Artist
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&parts))
+	require.Len(t, parts, 2)
+	assert.Equal(t, "Split Part One", parts[0].Name)
+	assert.Equal(t, "Split Part Two", parts[1].Name)
+
+	resp, err = http.DefaultClient.Get(host() + "/apis/web/v1/artist/1")
+	require.NoError(t, err)
+	assert.Equal(t, 404, resp.StatusCode, "the split artist is gone")
+	for _, p := range parts {
+		resp, err = http.DefaultClient.Get(fmt.Sprintf("%s/apis/web/v1/artist/%d", host(), p.ID))
+		require.NoError(t, err)
+		var a models.Artist
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&a))
+		assert.Equal(t, before.ListenCount, a.ListenCount, "%s has the listens", p.Name)
+	}
+	truncateTestData(t)
+}
+
 func TestValidateToken(t *testing.T) {
 	login(t)
 	getApiKey(t, session)

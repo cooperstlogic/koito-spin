@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gabehf/koito/internal/catalog"
@@ -644,6 +645,11 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 		`UPDATE artist_releases SET artist_id = ? WHERE artist_id = ?`, toId, fromId); err != nil {
 		return fmt.Errorf("MergeArtists: update releases: %w", err)
 	}
+	// koito-spin: credits split into the merged artist go to the target.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE artist_credit_splits SET artist_id = ? WHERE artist_id = ?`, toId, fromId); err != nil {
+		return fmt.Errorf("MergeArtists: credit splits: %w", err)
+	}
 	// koito-spin: keep the merged artist's names as aliases of the target, so
 	// a later scrobble spelled the old way finds the target instead of
 	// creating the merged artist again.
@@ -674,4 +680,166 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 		return fmt.Errorf("MergeArtists: clean: %w", err)
 	}
 	return tx.Commit()
+}
+
+// SplitArtist gives the tracks and albums of artist fromId to each of toIds
+// and deletes fromId (koito-spin: a collaboration credit stored as one
+// artist, "Courtney Barnett & Kurt Vile"). Listens stay on their tracks. The
+// first artist takes fromId's place as primary artist; the others are added
+// as featured artists. fromId's MusicBrainz ID, name and aliases are saved
+// as credits of toIds (artist_credit_splits), so a later scrobble with any of
+// them goes to toIds instead of creating fromId again. Nothing else is
+// cleaned up: every track and album keeps the artists it had, plus toIds.
+func (s *Sqlite) SplitArtist(ctx context.Context, fromId int32, toIds []int32) error {
+	if len(toIds) < 2 {
+		return errors.New("SplitArtist: need at least two artists to split into")
+	}
+	seen := map[int32]bool{}
+	for _, id := range toIds {
+		if id == fromId {
+			return errors.New("SplitArtist: cannot split an artist into itself")
+		}
+		if seen[id] {
+			return errors.New("SplitArtist: the same artist is named twice")
+		}
+		seen[id] = true
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("SplitArtist: BeginTx: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, id := range append([]int32{fromId}, toIds...) {
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM artists WHERE id = ?`, id).Scan(&one); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("SplitArtist: artist %d: %w", id, db.ErrNotFound)
+			}
+			return fmt.Errorf("SplitArtist: artist %d: %w", id, err)
+		}
+	}
+	for i, id := range toIds {
+		primary := `is_primary`
+		if i > 0 {
+			primary = `0`
+		}
+		// Add the new rows before removing fromId's, so the orphan-release
+		// trigger never sees a release without an artist.
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO artist_tracks (artist_id, track_id, is_primary)
+			SELECT ?, track_id, `+primary+` FROM artist_tracks WHERE artist_id = ?
+			ON CONFLICT (artist_id, track_id) DO UPDATE SET is_primary = MAX(is_primary, excluded.is_primary)`,
+			id, fromId); err != nil {
+			return fmt.Errorf("SplitArtist: tracks: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO artist_releases (artist_id, release_id, is_primary)
+			SELECT ?, release_id, `+primary+` FROM artist_releases WHERE artist_id = ?
+			ON CONFLICT (artist_id, release_id) DO UPDATE SET is_primary = MAX(is_primary, excluded.is_primary)`,
+			id, fromId); err != nil {
+			return fmt.Errorf("SplitArtist: releases: %w", err)
+		}
+	}
+	// The credits fromId is known by, read before it's deleted.
+	var credits []string
+	var mbid sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT musicbrainz_id FROM artists WHERE id = ?`, fromId).Scan(&mbid); err != nil {
+		return fmt.Errorf("SplitArtist: mbid: %w", err)
+	}
+	if mbid.Valid {
+		if id, err := uuid.Parse(mbid.String); err == nil && id != uuid.Nil {
+			credits = append(credits, db.CreditByMbid(id))
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT alias FROM artist_aliases WHERE artist_id = ?`, fromId)
+	if err != nil {
+		return fmt.Errorf("SplitArtist: aliases: %w", err)
+	}
+	for rows.Next() {
+		var alias string
+		if err := rows.Scan(&alias); err != nil {
+			rows.Close()
+			return fmt.Errorf("SplitArtist: aliases: %w", err)
+		}
+		if c := db.CreditByName(alias); c != "" && !slices.Contains(credits, c) {
+			credits = append(credits, c)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("SplitArtist: aliases: %w", err)
+	}
+
+	// Deleting fromId removes its own track and album rows (ON DELETE
+	// CASCADE); every release still has toIds, so the orphan-release trigger
+	// keeps it.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM artists WHERE id = ?`, fromId); err != nil {
+		return fmt.Errorf("SplitArtist: delete: %w", err)
+	}
+	for _, c := range credits {
+		if err := saveArtistCreditSplit(ctx, tx, c, toIds); err != nil {
+			return fmt.Errorf("SplitArtist: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Sqlite) GetArtistCreditSplit(ctx context.Context, credit string) ([]int32, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT artist_id, parts FROM artist_credit_splits WHERE credit = ? ORDER BY position`, credit)
+	if err != nil {
+		return nil, fmt.Errorf("GetArtistCreditSplit: %w", err)
+	}
+	defer rows.Close()
+	var ids []int32
+	n, parts := 0, 0
+	for rows.Next() {
+		var id int32
+		if err := rows.Scan(&id, &parts); err != nil {
+			return nil, fmt.Errorf("GetArtistCreditSplit: %w", err)
+		}
+		n++
+		// Two of the artists may have been merged since.
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("GetArtistCreditSplit: %w", err)
+	}
+	if n == 0 || n != parts {
+		return nil, fmt.Errorf("GetArtistCreditSplit: %w", db.ErrNotFound)
+	}
+	return ids, nil
+}
+
+func (s *Sqlite) SaveArtistCreditSplit(ctx context.Context, credit string, artistIds []int32) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("SaveArtistCreditSplit: BeginTx: %w", err)
+	}
+	defer tx.Rollback()
+	if err := saveArtistCreditSplit(ctx, tx, credit, artistIds); err != nil {
+		return fmt.Errorf("SaveArtistCreditSplit: %w", err)
+	}
+	return tx.Commit()
+}
+
+func saveArtistCreditSplit(ctx context.Context, tx *sql.Tx, credit string, artistIds []int32) error {
+	if credit == "" || len(artistIds) < 2 {
+		return errors.New("saveArtistCreditSplit: need a credit and at least two artists")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM artist_credit_splits WHERE credit = ?`, credit); err != nil {
+		return fmt.Errorf("saveArtistCreditSplit: delete: %w", err)
+	}
+	for i, id := range artistIds {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO artist_credit_splits (credit, position, artist_id, parts) VALUES (?, ?, ?, ?)`,
+			credit, i, id, len(artistIds)); err != nil {
+			return fmt.Errorf("saveArtistCreditSplit: insert: %w", err)
+		}
+	}
+	return nil
 }

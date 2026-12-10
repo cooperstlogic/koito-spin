@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 
+	"github.com/gabehf/koito/internal/catalog"
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/logger"
 	"github.com/gabehf/koito/internal/utils"
@@ -127,5 +129,43 @@ func MergeTracksHandler(store db.TrackStore) http.HandlerFunc {
 
 		l.Debug().Msgf("MergeTracksHandler: Successfully merged tracks from ID %d to ID %d", body.MergeFromID, toId)
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// SplitArtistHandler splits a collaboration credit stored as one artist into
+// its artists (koito-spin): POST /artist/{id}/split {"artists": ["A", "B"]}.
+// Responds with the artists split into, the first being primary.
+func SplitArtistHandler(store db.ArtistStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := logger.FromContext(r.Context())
+
+		body, err := utils.DecodeBody[struct {
+			Artists []string `json:"artists"`
+		}](r)
+		if err != nil {
+			utils.WriteError(w, "request body is invalid or missing", http.StatusBadRequest)
+			return
+		}
+		id, err := utils.ParseIDParam(r, "id")
+		if err != nil {
+			utils.WriteError(w, "invalid artist id", http.StatusBadRequest)
+			return
+		}
+
+		artists, err := catalog.SplitArtist(r.Context(), store, id, body.Artists)
+		switch {
+		case errors.Is(err, catalog.ErrInvalidSplit):
+			utils.WriteError(w, err.Error(), http.StatusBadRequest)
+			return
+		case errors.Is(err, db.ErrNotFound):
+			utils.WriteError(w, "artist not found", http.StatusNotFound)
+			return
+		case err != nil:
+			l.Err(err).Msg("SplitArtistHandler: Failed to split artist")
+			utils.WriteError(w, "Failed to split artist: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		l.Info().Msgf("SplitArtistHandler: Split artist %d into %d artists", id, len(artists))
+		utils.WriteJSON(w, http.StatusOK, artists)
 	}
 }
