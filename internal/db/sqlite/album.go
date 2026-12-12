@@ -33,8 +33,12 @@ func (s *Sqlite) GetAlbum(ctx context.Context, opts db.GetAlbumOpts) (*models.Al
 			return nil, fmt.Errorf("GetAlbum: by MbzID: %w", err)
 		}
 		opts.ID = id
-	} else if opts.VariousArtists && opts.ArtistID == 0 && opts.Title != "" {
-		id, err := s.variousArtistsAlbumID(ctx, opts.Title)
+	} else if opts.VariousArtists && opts.ArtistID == 0 && (opts.Title != "" || len(opts.Titles) > 0) {
+		titles := opts.Titles
+		if opts.Title != "" {
+			titles = append([]string{opts.Title}, titles...)
+		}
+		id, err := s.variousArtistsAlbumID(ctx, titles, opts.NoMbzID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("GetAlbum: various artists by title: %w", db.ErrNotFound)
 		}
@@ -198,15 +202,19 @@ func (s *Sqlite) albumIDBySpelling(ctx context.Context, artistID int32, titles [
 	return id, err
 }
 
-// variousArtistsAlbumID finds an album marked Various Artists with title as
-// an alias, exactly or by spelling key (koito-spin). If several match, it
-// prefers one with a MusicBrainz ID, then the most played, then the oldest.
-// It returns sql.ErrNoRows when nothing matches.
-func (s *Sqlite) variousArtistsAlbumID(ctx context.Context, title string) (int32, error) {
+// variousArtistsAlbumID finds an album marked Various Artists with one of
+// titles as an alias, exactly or by spelling key (koito-spin). If several
+// match, it prefers one with a MusicBrainz ID, then the most played, then the
+// oldest. With requireNoMbzID, only albums without a MusicBrainz ID count. It
+// returns sql.ErrNoRows when nothing matches.
+func (s *Sqlite) variousArtistsAlbumID(ctx context.Context, titles []string, requireNoMbzID bool) (int32, error) {
 	if err := s.fillSpellingKeys(ctx, "release_aliases", trackmatch.AlbumKey); err != nil {
 		return 0, err
 	}
-	match, args := spellingMatch("ra", []string{title}, trackmatch.AlbumKey)
+	match, args := spellingMatch("ra", titles, trackmatch.AlbumKey)
+	if requireNoMbzID {
+		match = "(" + match + ") AND r.musicbrainz_id IS NULL"
+	}
 	var id int32
 	err := s.db.QueryRowContext(ctx, `
 		SELECT ra.release_id
@@ -489,6 +497,50 @@ func (s *Sqlite) AddArtistsToAlbum(ctx context.Context, opts db.AddArtistsToAlbu
 			artistID, opts.AlbumID); err != nil {
 			return fmt.Errorf("AddArtistsToAlbum: insert: %w", err)
 		}
+	}
+	return tx.Commit()
+}
+
+func (s *Sqlite) SetPrimaryAlbumArtists(ctx context.Context, id int32, artistIDs []int32) error {
+	if len(artistIDs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("SetPrimaryAlbumArtists: BeginTx: %w", err)
+	}
+	defer tx.Rollback()
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(artistIDs)), ",")
+	args := []any{id}
+	for _, a := range artistIDs {
+		args = append(args, a)
+	}
+	var wrong int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM artist_releases WHERE release_id = ? AND is_primary = 1
+		AND artist_id NOT IN (`+placeholders+`)`, args...).Scan(&wrong); err != nil {
+		return fmt.Errorf("SetPrimaryAlbumArtists: count: %w", err)
+	}
+	var right int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM artist_releases WHERE release_id = ? AND is_primary = 1
+		AND artist_id IN (`+placeholders+`)`, args...).Scan(&right); err != nil {
+		return fmt.Errorf("SetPrimaryAlbumArtists: count: %w", err)
+	}
+	if wrong == 0 && right == len(artistIDs) {
+		return nil // already so: most scrobbles
+	}
+	for _, a := range artistIDs {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO artist_releases (artist_id, release_id, is_primary) VALUES (?,?,1)
+			ON CONFLICT (artist_id, release_id) DO UPDATE SET is_primary = 1`, a, id); err != nil {
+			return fmt.Errorf("SetPrimaryAlbumArtists: set: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE artist_releases SET is_primary = 0
+		WHERE release_id = ? AND artist_id NOT IN (`+placeholders+`)`, args...); err != nil {
+		return fmt.Errorf("SetPrimaryAlbumArtists: clear: %w", err)
 	}
 	return tx.Commit()
 }

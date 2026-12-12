@@ -9,6 +9,7 @@ import (
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/db/sqlite"
 	"github.com/gabehf/koito/internal/mbz"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,19 +76,114 @@ func TestSubmitListen_VariousArtistsMatchesSpelling(t *testing.T) {
 	assert.Len(t, albumIDs(t, store), 1)
 }
 
-func TestSubmitListen_VariousArtistsAdoptsAnAlbumAlreadyThere(t *testing.T) {
+func TestSubmitListen_CompilationLeavesAnArtistsOwnAlbumAlone(t *testing.T) {
 	store := newTestDB()
-	// An album from before album artists were read, under its first track's artist.
-	submitTitles(t, store, "Two Fingers", "Nomark Selects, Vol. 1", "Babou the Dog")
-	submitWithAlbumArtists(t, store, []string{"Two Fingers"}, "Nomark Selects, Vol. 1", "Fools Rush", "Various Artists")
-	submitWithAlbumArtists(t, store, []string{"Amon Tobin"}, "Nomark Selects, Vol. 1", "Cruel Like Flint", "Various Artists")
+	// Low's own album, and a compilation of the same name with a Low track on it.
+	submitTitles(t, store, "Low", "Christmas", "Just Like Christmas")
+	submitWithAlbumArtists(t, store, []string{"Low"}, "Christmas", "Little Drummer Boy", "Various Artists")
+	submitWithAlbumArtists(t, store, []string{"Kurt Vile"}, "Christmas", "Christmas Time", "Various Artists")
+	// And another album artist's album of that name.
+	submitTitles(t, store, "Kurt Vile", "Bottle It In", "Loading Zones")
+	submitWithAlbumArtists(t, store, []string{"Low"}, "Christmas", "Santa's Coming Over", "Kurt Vile")
 
 	ids := albumIDs(t, store)
-	require.Len(t, ids, 1)
+	require.Len(t, ids, 4, "Low's Christmas, the compilation, Bottle It In, Kurt Vile's Christmas")
+	own, err := store.GetAlbum(context.Background(), db.GetAlbumOpts{ID: ids[0]})
+	require.NoError(t, err)
+	assert.False(t, own.VariousArtists, "Low's own album isn't marked Various Artists")
+	assert.EqualValues(t, 1, own.ListenCount, "the compilation's tracks don't land on Low's album")
+	comp, err := store.GetAlbum(context.Background(), db.GetAlbumOpts{ID: ids[1]})
+	require.NoError(t, err)
+	assert.True(t, comp.VariousArtists)
+	assert.EqualValues(t, 2, comp.ListenCount)
+}
+
+func TestSubmitListen_AlbumArtistBecomesPrimary(t *testing.T) {
+	store := newTestDB()
+	// Made before album artists were read: the first track's artist is primary.
+	submitTitles(t, store, "Oscar Peterson", "Night Train", "C Jam Blues")
+	require.NoError(t, catalog.SubmitListen(context.Background(), store, catalog.SubmitListenOpts{
+		MbzCaller:    &mbz.MbzMockCaller{},
+		ArtistNames:  []string{"Ella Fitzgerald", "Oscar Peterson"},
+		Artist:       "Ella Fitzgerald",
+		TrackTitle:   "Detour Ahead",
+		ReleaseTitle: "Ella and Oscar",
+		Time:         time.Now().Add(-time.Duration(listenOffset()) * time.Second),
+		UserID:       1,
+	}))
+	ella, err := store.GetAlbum(context.Background(), db.GetAlbumOpts{Title: "Ella and Oscar", ArtistID: 2})
+	require.NoError(t, err)
+	require.Equal(t, 1, primaryArtist(t, store, ella.ID, "Ella Fitzgerald"))
+
+	submitWithAlbumArtists(t, store, []string{"Oscar Peterson"}, "Ella and Oscar", "Mean to Me", "Oscar Peterson")
+	assert.Len(t, albumIDs(t, store), 2)
+	assert.Equal(t, 1, primaryArtist(t, store, ella.ID, "Oscar Peterson"), "the album artist is made primary")
+	assert.Equal(t, 0, primaryArtist(t, store, ella.ID, "Ella Fitzgerald"), "the first track's artist no longer is")
+	n, err := store.Count(`SELECT COUNT(*) FROM artist_releases WHERE release_id = ?`, ella.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n, "both artists stay on the album")
+}
+
+func submitWithRelease(t *testing.T, store *sqlite.Sqlite, mbzc mbz.MusicBrainzCaller, release uuid.UUID, artist, album, track string, albumArtists ...string) {
+	t.Helper()
+	require.NoError(t, catalog.SubmitListen(context.Background(), store, catalog.SubmitListenOpts{
+		MbzCaller:          mbzc,
+		ArtistNames:        []string{artist},
+		Artist:             artist,
+		TrackTitle:         track,
+		ReleaseTitle:       album,
+		ReleaseMbzID:       release,
+		ReleaseArtistNames: albumArtists,
+		Time:               time.Now().Add(-time.Duration(listenOffset()) * time.Second),
+		UserID:             1,
+	}))
+}
+
+func TestSubmitListen_ReleaseIDFindsCompilationByAlbumArtist(t *testing.T) {
+	release := uuid.MustParse("00000000-0000-0000-0000-00000000c0de")
+	mbzc := &mbz.MbzMockCaller{Releases: map[uuid.UUID]*mbz.MusicBrainzRelease{
+		release: {Title: "Holidays Rule", ID: release.String(),
+			ArtistCredit: []mbz.MusicBrainzArtistCredit{{Name: "Various Artists"}}},
+	}}
+	store := newTestDB()
+	submitWithAlbumArtists(t, store, []string{"Kurt Vile"}, "Holidays Rule", "Christmas Time", "Various Artists")
+	submitWithRelease(t, store, mbzc, release, "The Shins", "Holidays Rule", "Wonderful Christmastime", "Various Artists")
+	submitWithAlbumArtists(t, store, []string{"Andrew Bird"}, "Holidays Rule", "Auld Lang Syne", "Various Artists")
+
+	ids := albumIDs(t, store)
+	require.Len(t, ids, 1, "a scrobble with a release ID made a second compilation")
 	a, err := store.GetAlbum(context.Background(), db.GetAlbumOpts{ID: ids[0]})
 	require.NoError(t, err)
-	assert.True(t, a.VariousArtists, "the album there is marked Various Artists")
 	assert.EqualValues(t, 3, a.ListenCount)
+	require.NotNil(t, a.MbzID)
+	assert.Equal(t, release, *a.MbzID, "the album gets the release ID")
+}
+
+func TestSubmitListen_ReleaseIDNewAlbumGetsAlbumArtists(t *testing.T) {
+	vaRelease := uuid.MustParse("00000000-0000-0000-0000-0000000000a1")
+	named := uuid.MustParse("00000000-0000-0000-0000-0000000000a2")
+	// MusicBrainz credits neither release to Various Artists here: the scrobble says so.
+	mbzc := &mbz.MbzMockCaller{Releases: map[uuid.UUID]*mbz.MusicBrainzRelease{
+		vaRelease: {Title: "Soul Christmas", ID: vaRelease.String()},
+		named:     {Title: "Work From Home with Oscar Peterson", ID: named.String()},
+	}}
+	store := newTestDB()
+	submitTitles(t, store, "Oscar Peterson", "Night Train", "C Jam Blues")
+	submitWithRelease(t, store, mbzc, vaRelease, "Otis Redding", "Soul Christmas", "Merry Christmas Baby", "Various Artists")
+	submitWithAlbumArtists(t, store, []string{"Carla Thomas"}, "Soul Christmas", "Gee Whiz, It's Christmas", "Various Artists")
+	submitWithRelease(t, store, mbzc, named, "Stan Getz", "Work From Home with Oscar Peterson", "I'm Glad There Is You", "Oscar Peterson")
+	submitWithAlbumArtists(t, store, []string{"Ben Webster"}, "Work From Home with Oscar Peterson", "Sunday", "Oscar Peterson")
+
+	assert.Len(t, albumIDs(t, store), 3)
+	soul, err := store.GetAlbum(context.Background(), db.GetAlbumOpts{MusicBrainzID: vaRelease})
+	require.NoError(t, err)
+	assert.True(t, soul.VariousArtists)
+	assert.EqualValues(t, 2, soul.ListenCount)
+	wfh, err := store.GetAlbum(context.Background(), db.GetAlbumOpts{MusicBrainzID: named})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, wfh.ListenCount)
+	assert.Equal(t, 1, primaryArtist(t, store, wfh.ID, "Oscar Peterson"))
+	assert.Equal(t, 0, primaryArtist(t, store, wfh.ID, "Stan Getz"))
 }
 
 func TestSubmitListen_AlbumArtistFindsTheAlbum(t *testing.T) {

@@ -86,11 +86,12 @@ func createOrUpdateAlbumWithMbzReleaseID(ctx context.Context, d db.AlbumStore, o
 	titles := []string{release.Title, opts.ReleaseName}
 	utils.Unique(&titles)
 
-	l.Debug().Msgf("Searching for albums '%v' from artist id %d and no associated MusicBrainz ID in DB", titles, opts.Artists[0].ID)
-	album, err = d.GetAlbumWithNoMbzIDByTitles(ctx, opts.Artists[0].ID, titles)
+	l.Debug().Msgf("Searching for albums '%v' with no associated MusicBrainz ID in DB", titles)
+	album, err = findAlbumWithNoMbzID(ctx, d, opts, titles)
 	if err == nil {
 		l.Debug().Msgf("Found album %s, updating with MusicBrainz Release ID...", album.Title)
 		rememberTitle(ctx, album.ID, album.Title, opts.ReleaseName, d.SaveAlbumAliases)
+		setAlbumArtistsPrimary(ctx, d, album.ID, opts)
 		err := d.UpdateAlbum(ctx, db.UpdateAlbumOpts{
 			ID:            album.ID,
 			MusicBrainzID: opts.ReleaseMbzID,
@@ -119,7 +120,7 @@ func createOrUpdateAlbumWithMbzReleaseID(ctx context.Context, d db.AlbumStore, o
 	} else {
 		l.Debug().Msgf("Album %s could not be found. Creating...", release.Title)
 
-		var variousArtists bool
+		variousArtists := opts.VariousArtists
 		for _, artistCredit := range release.ArtistCredit {
 			if artistCredit.Name == "Various Artists" {
 				l.Debug().Msgf("MusicBrainz release group '%s' detected as being a Various Artists compilation release", release.Title)
@@ -153,7 +154,7 @@ func createOrUpdateAlbumWithMbzReleaseID(ctx context.Context, d db.AlbumStore, o
 		album, err = d.SaveAlbum(ctx, db.SaveAlbumOpts{
 			Title:          release.Title,
 			MusicBrainzID:  opts.ReleaseMbzID,
-			ArtistIDs:      utils.FlattenArtistIDs(opts.Artists),
+			ArtistIDs:      albumArtistIDs(opts),
 			VariousArtists: variousArtists,
 			Image:          imgid,
 			ImageSrc:       imgUrl,
@@ -200,21 +201,7 @@ func matchAlbumByTitle(ctx context.Context, d db.AlbumStore, opts AssociateAlbum
 	if err == nil {
 		l.Debug().Msgf("Found album '%s' by artist and title", a.Title)
 		rememberTitle(ctx, a.ID, a.Title, releaseName, d.SaveAlbumAliases)
-		if len(opts.AlbumArtists) > 0 {
-			// So the next track, by another artist, finds it by album artist.
-			if err := d.AddArtistsToAlbum(ctx, db.AddArtistsToAlbumOpts{
-				AlbumID: a.ID, ArtistIDs: utils.FlattenArtistIDs(opts.AlbumArtists),
-			}); err != nil {
-				l.Err(err).Msg("matchAlbumByTitle: failed to add album artists")
-			}
-		}
-		if opts.VariousArtists && !a.VariousArtists {
-			if err := d.UpdateAlbum(ctx, db.UpdateAlbumOpts{
-				ID: a.ID, VariousArtistsUpdate: true, VariousArtistsValue: true,
-			}); err != nil {
-				l.Err(err).Msg("matchAlbumByTitle: failed to mark album as Various Artists")
-			}
-		}
+		setAlbumArtistsPrimary(ctx, d, a.ID, opts)
 		if a.MbzID == nil && opts.ReleaseMbzID != uuid.Nil {
 			l.Debug().Msgf("Updating album with id %d with MusicBrainz ID %s", a.ID, opts.ReleaseMbzID)
 			err = d.UpdateAlbum(ctx, db.UpdateAlbumOpts{
@@ -252,16 +239,9 @@ func matchAlbumByTitle(ctx context.Context, d db.AlbumStore, opts AssociateAlbum
 			l.Debug().AnErr("error", err).Msgf("matchAlbumByTitle: failed to get album images for %s", opts.ReleaseName)
 		}
 
-		// The album artists come first, so they are its primary artists.
-		var artistIDs []int32
-		for _, id := range utils.FlattenArtistIDs(append(slices.Clone(opts.AlbumArtists), opts.Artists...)) {
-			if !slices.Contains(artistIDs, id) {
-				artistIDs = append(artistIDs, id)
-			}
-		}
 		a, err = d.SaveAlbum(ctx, db.SaveAlbumOpts{
 			Title:          releaseName,
-			ArtistIDs:      artistIDs,
+			ArtistIDs:      albumArtistIDs(opts),
 			Image:          imgid,
 			MusicBrainzID:  opts.ReleaseMbzID,
 			ImageSrc:       imgUrl,
@@ -280,23 +260,78 @@ func matchAlbumByTitle(ctx context.Context, d db.AlbumStore, opts AssociateAlbum
 }
 
 // findAlbumByTitle looks for the album titled releaseName (koito-spin): for a
-// Various Artists compilation, among albums marked so; then under each album
-// artist; then, as upstream, under the track's first artist. Without the
-// first two, each artist on a compilation got an album of their own.
+// Various Artists compilation, among albums marked so; for named album
+// artists, under each of them, leaving out compilations they only have a
+// track on; otherwise, as upstream, under the track's
+// first artist. Without the first two, each artist on a compilation got an
+// album of their own. When the scrobble names album artists it never falls
+// back to the track's artist: an album found there is that artist's own
+// (Low's "Christmas" is not the "Christmas" compilation Low is on), or a copy
+// left from before album artists were read, which a merge cleans up.
 func findAlbumByTitle(ctx context.Context, d db.AlbumStore, opts AssociateAlbumOpts, releaseName string) (*models.Album, error) {
 	if opts.VariousArtists {
-		a, err := d.GetAlbum(ctx, db.GetAlbumOpts{Title: releaseName, VariousArtists: true})
-		if !errors.Is(err, db.ErrNotFound) {
-			return a, err
-		}
+		return d.GetAlbum(ctx, db.GetAlbumOpts{Title: releaseName, VariousArtists: true})
 	}
-	for _, artist := range opts.AlbumArtists {
-		a, err := d.GetAlbum(ctx, db.GetAlbumOpts{Title: releaseName, ArtistID: artist.ID, MatchSpelling: true})
-		if !errors.Is(err, db.ErrNotFound) {
-			return a, err
+	if len(opts.AlbumArtists) > 0 {
+		for _, artist := range opts.AlbumArtists {
+			a, err := d.GetAlbum(ctx, db.GetAlbumOpts{Title: releaseName, ArtistID: artist.ID, MatchSpelling: true})
+			if err == nil && a.VariousArtists {
+				continue // a compilation the album artist has a track on
+			}
+			if !errors.Is(err, db.ErrNotFound) {
+				return a, err
+			}
 		}
+		return nil, fmt.Errorf("findAlbumByTitle: %w", db.ErrNotFound)
 	}
 	return d.GetAlbum(ctx, db.GetAlbumOpts{Title: releaseName, ArtistID: opts.Artists[0].ID, MatchSpelling: true})
+}
+
+// findAlbumWithNoMbzID is findAlbumByTitle for a scrobble with a release ID
+// Koito doesn't know yet: an album without a MusicBrainz ID with one of
+// titles, looked for the same way (koito-spin).
+func findAlbumWithNoMbzID(ctx context.Context, d db.AlbumStore, opts AssociateAlbumOpts, titles []string) (*models.Album, error) {
+	if opts.VariousArtists {
+		return d.GetAlbum(ctx, db.GetAlbumOpts{Titles: titles, VariousArtists: true, NoMbzID: true})
+	}
+	if len(opts.AlbumArtists) > 0 {
+		for _, artist := range opts.AlbumArtists {
+			a, err := d.GetAlbumWithNoMbzIDByTitles(ctx, artist.ID, titles)
+			if err == nil && a.VariousArtists {
+				continue
+			}
+			if !errors.Is(err, db.ErrNotFound) {
+				return a, err
+			}
+		}
+		return nil, fmt.Errorf("findAlbumWithNoMbzID: %w", db.ErrNotFound)
+	}
+	return d.GetAlbumWithNoMbzIDByTitles(ctx, opts.Artists[0].ID, titles)
+}
+
+// albumArtistIDs lists a new album's artists: the album artists first, so
+// they are its primary artists, then the track's (koito-spin).
+func albumArtistIDs(opts AssociateAlbumOpts) []int32 {
+	var ids []int32
+	for _, id := range utils.FlattenArtistIDs(append(slices.Clone(opts.AlbumArtists), opts.Artists...)) {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// setAlbumArtistsPrimary makes the scrobble's album artists the primary
+// artists of the album it was matched to (koito-spin), so an album made
+// before album artists were read shows its album artist, not the artist of
+// the first track heard.
+func setAlbumArtistsPrimary(ctx context.Context, d db.AlbumStore, id int32, opts AssociateAlbumOpts) {
+	if len(opts.AlbumArtists) == 0 {
+		return
+	}
+	if err := d.SetPrimaryAlbumArtists(ctx, id, utils.FlattenArtistIDs(opts.AlbumArtists)); err != nil {
+		logger.FromContext(ctx).Err(err).Msg("failed to set the album artists as primary")
+	}
 }
 
 // albumArtistsOf finds the scrobble's album artists in Koito (koito-spin).
