@@ -33,6 +33,15 @@ func (s *Sqlite) GetAlbum(ctx context.Context, opts db.GetAlbumOpts) (*models.Al
 			return nil, fmt.Errorf("GetAlbum: by MbzID: %w", err)
 		}
 		opts.ID = id
+	} else if opts.VariousArtists && opts.ArtistID == 0 && opts.Title != "" {
+		id, err := s.variousArtistsAlbumID(ctx, opts.Title)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("GetAlbum: various artists by title: %w", db.ErrNotFound)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("GetAlbum: various artists by title: %w", err)
+		}
+		opts.ID = id
 	} else if opts.ArtistID != 0 && opts.Title != "" {
 		var id int32
 		err := s.db.QueryRowContext(ctx, `
@@ -186,6 +195,30 @@ func (s *Sqlite) albumIDBySpelling(ctx context.Context, artistID int32, titles [
 		          WHERE t.release_id = ra.release_id) DESC,
 		         ra.release_id
 		LIMIT 1`, append([]any{artistID}, args...)...).Scan(&id)
+	return id, err
+}
+
+// variousArtistsAlbumID finds an album marked Various Artists with title as
+// an alias, exactly or by spelling key (koito-spin). If several match, it
+// prefers one with a MusicBrainz ID, then the most played, then the oldest.
+// It returns sql.ErrNoRows when nothing matches.
+func (s *Sqlite) variousArtistsAlbumID(ctx context.Context, title string) (int32, error) {
+	if err := s.fillSpellingKeys(ctx, "release_aliases", trackmatch.AlbumKey); err != nil {
+		return 0, err
+	}
+	match, args := spellingMatch("ra", []string{title}, trackmatch.AlbumKey)
+	var id int32
+	err := s.db.QueryRowContext(ctx, `
+		SELECT ra.release_id
+		FROM release_aliases ra
+		JOIN releases r ON r.id = ra.release_id
+		WHERE r.various_artists = 1 AND (`+match+`)
+		GROUP BY ra.release_id
+		ORDER BY r.musicbrainz_id IS NULL,
+		         (SELECT COUNT(*) FROM listens l JOIN tracks t ON l.track_id = t.id
+		          WHERE t.release_id = ra.release_id) DESC,
+		         ra.release_id
+		LIMIT 1`, args...).Scan(&id)
 	return id, err
 }
 

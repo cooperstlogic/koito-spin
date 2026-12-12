@@ -18,6 +18,10 @@ type GetAlbumOpts struct {
 	// Title as its title, also match any of its albums' aliases exactly or by
 	// spelling (trackmatch.AlbumKey: case, accents, "&"/"and", punctuation).
 	MatchSpelling bool
+	// koito-spin: with Title and no ArtistID, find an album marked Various
+	// Artists with that title (exactly or by spelling), whoever its artists
+	// are: the tracks of a compilation have different artists.
+	VariousArtists bool
 }
 
 type GetArtistOpts struct {
