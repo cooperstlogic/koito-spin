@@ -69,6 +69,24 @@ type LbzAdditionalInfo struct {
 	Duration                int32    `json:"duration,omitempty"`
 	Tags                    []string `json:"tags,omitempty"`
 	AlbumArtist             string   `json:"albumartist,omitempty"`
+	// koito-spin: the album's own artists, as multi-scrobbler sends them.
+	ReleaseArtistName  string   `json:"release_artist_name,omitempty"`
+	ReleaseArtistNames []string `json:"release_artist_names,omitempty"`
+}
+
+// releaseArtists returns the album's artists named in the payload, if any
+// (koito-spin): release_artist_names, else release_artist_name, else
+// albumartist.
+func (a LbzAdditionalInfo) releaseArtists() []string {
+	switch {
+	case len(a.ReleaseArtistNames) > 0:
+		return a.ReleaseArtistNames
+	case a.ReleaseArtistName != "":
+		return []string{a.ReleaseArtistName}
+	case a.AlbumArtist != "":
+		return []string{a.AlbumArtist}
+	}
+	return nil
 }
 
 const (
@@ -216,6 +234,7 @@ func LbzSubmitListenHandler(store submitListenHandlerStore, mbzc mbz.MusicBrainz
 				TrackTitle:         payload.TrackMeta.TrackName,
 				RecordingMbzID:     recordingMbzID,
 				ReleaseTitle:       payload.TrackMeta.ReleaseName,
+				ReleaseArtistNames: payload.TrackMeta.AdditionalInfo.releaseArtists(),
 				ReleaseMbzID:       releaseMbzID,
 				ReleaseGroupMbzID:  rgMbzID,
 				ArtistMbidMappings: artistMbidMap,

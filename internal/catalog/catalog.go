@@ -54,6 +54,10 @@ type SubmitListenOpts struct {
 	RecordingMbzID     uuid.UUID
 	Duration           int32 // in seconds
 	ReleaseTitle       string
+	// koito-spin: the album's own artists, when the scrobble names them
+	// (ListenBrainz release_artist_names). A compilation's tracks have
+	// different artists, so the album is looked for under these first.
+	ReleaseArtistNames []string
 	ReleaseMbzID       uuid.UUID
 	ReleaseGroupMbzID  uuid.UUID
 	Time               time.Time
@@ -109,7 +113,10 @@ func SubmitListen(ctx context.Context, store submitListenStore, opts SubmitListe
 		artistIDs[i] = artist.ID
 		l.Debug().Any("artist", artist).Msg("Matched listen to artist")
 	}
+	albumArtists, variousArtists := albumArtistsOf(ctx, store, opts.ReleaseArtistNames)
 	rg, err := AssociateAlbum(ctx, store, AssociateAlbumOpts{
+		AlbumArtists:      albumArtists,
+		VariousArtists:    variousArtists,
 		ReleaseMbzID:      opts.ReleaseMbzID,
 		ReleaseGroupMbzID: opts.ReleaseGroupMbzID,
 		ReleaseName:       opts.ReleaseTitle,

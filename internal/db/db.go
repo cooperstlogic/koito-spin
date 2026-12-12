@@ -48,6 +48,9 @@ type AlbumStore interface {
 	UpdateAlbum(ctx context.Context, opts UpdateAlbumOpts) error
 	SetPrimaryAlbumAlias(ctx context.Context, id int32, alias string) error
 	AddArtistsToAlbum(ctx context.Context, opts AddArtistsToAlbumOpts) error
+	// koito-spin: make exactly these artists the album's primary artists,
+	// adding them to the album if needed.
+	SetPrimaryAlbumArtists(ctx context.Context, id int32, artistIds []int32) error
 	DeleteAlbum(ctx context.Context, id int32) error
 	DeleteAlbumAlias(ctx context.Context, id int32, alias string) error
 	MergeAlbums(ctx context.Context, fromId, toId int32, replaceImage bool) error
