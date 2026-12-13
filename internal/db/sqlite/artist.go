@@ -668,12 +668,32 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 		return fmt.Errorf("MergeArtists: delete from: %w", err)
 	}
 	// koito-spin: and its MusicBrainz ID, if the target has none (only after
-	// the delete: MusicBrainz IDs are unique).
+	// the delete: MusicBrainz IDs are unique). If the target has one of its
+	// own, the merged ID is kept as a one-part credit pointing at the target,
+	// so a scrobble with it finds the target instead of creating the merged
+	// artist again.
 	if fromMbid.Valid {
-		if _, err := tx.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			`UPDATE artists SET musicbrainz_id = ? WHERE id = ? AND musicbrainz_id IS NULL`,
-			fromMbid.String, toId); err != nil {
+			fromMbid.String, toId)
+		if err != nil {
 			return fmt.Errorf("MergeArtists: move mbid: %w", err)
+		}
+		moved, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("MergeArtists: move mbid: %w", err)
+		}
+		if id, err := uuid.Parse(fromMbid.String); moved == 0 && err == nil && id != uuid.Nil {
+			credit := db.CreditByMbid(id)
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM artist_credit_splits WHERE credit = ?`, credit); err != nil {
+				return fmt.Errorf("MergeArtists: mbid pointer: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO artist_credit_splits (credit, position, artist_id, parts) VALUES (?, 0, ?, 1)`,
+				credit, toId); err != nil {
+				return fmt.Errorf("MergeArtists: mbid pointer: %w", err)
+			}
 		}
 	}
 	if err := cleanOrphanedEntries(ctx, tx); err != nil {
