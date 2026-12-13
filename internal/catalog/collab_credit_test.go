@@ -448,3 +448,39 @@ func TestMergeArtists_KeepsMergedMusicBrainzID(t *testing.T) {
 	assert.Equal(t, "Cat Stevens", creditedTo(t, store, "I Look I See"))
 	assert.Equal(t, cat, *get(cat).MbzID, "the target still has its own ID")
 }
+
+// koito-spin: splitting an artist passes on the IDs of artists merged into
+// it, so a scrobble with one goes to the artists it was split into.
+func TestSplitArtist_KeepsMergedMusicBrainzIDs(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	collabID := uuid.MustParse("00000000-0000-0000-0000-00000000c011")
+	mergedID := uuid.MustParse("00000000-0000-0000-0000-00000000c012")
+	listen := func(artist string, mbid uuid.UUID, title string) catalog.SubmitListenOpts {
+		return catalog.SubmitListenOpts{
+			MbzCaller:          &mbz.MbzMockCaller{},
+			ArtistNames:        []string{artist},
+			Artist:             artist,
+			ArtistMbidMappings: []catalog.ArtistMbidMap{{Artist: artist, Mbid: mbid}},
+			TrackTitle:         title,
+			ReleaseTitle:       "Mermaid Avenue",
+			Time:               time.Now(),
+			UserID:             1,
+		}
+	}
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Billy Bragg & Wilco", collabID, "California Stars")))
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Bragg and Wilco", mergedID, "Ingrid Bergman")))
+	collab, err := store.GetArtist(ctx, db.GetArtistOpts{MusicBrainzID: collabID})
+	require.NoError(t, err)
+	merged, err := store.GetArtist(ctx, db.GetArtistOpts{MusicBrainzID: mergedID})
+	require.NoError(t, err)
+	require.NoError(t, store.MergeArtists(ctx, merged.ID, collab.ID, false))
+
+	_, err = catalog.SplitArtist(ctx, store, collab.ID, []string{"Billy Bragg", "Wilco"})
+	require.NoError(t, err)
+	require.Equal(t, 2, countOf(t, store, `SELECT COUNT(*) FROM artists`))
+
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Bragg/Wilco", mergedID, "Hesitating Beauty")))
+	assert.Equal(t, 2, countOf(t, store, `SELECT COUNT(*) FROM artists`), "the merged artist came back")
+	assert.Equal(t, "Billy Bragg | Wilco", creditedTo(t, store, "Hesitating Beauty"))
+}
