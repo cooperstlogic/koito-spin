@@ -668,12 +668,32 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 		return fmt.Errorf("MergeArtists: delete from: %w", err)
 	}
 	// koito-spin: and its MusicBrainz ID, if the target has none (only after
-	// the delete: MusicBrainz IDs are unique).
+	// the delete: MusicBrainz IDs are unique). If the target has one of its
+	// own, the merged ID is kept as a one-part credit pointing at the target,
+	// so a scrobble with it finds the target instead of creating the merged
+	// artist again.
 	if fromMbid.Valid {
-		if _, err := tx.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			`UPDATE artists SET musicbrainz_id = ? WHERE id = ? AND musicbrainz_id IS NULL`,
-			fromMbid.String, toId); err != nil {
+			fromMbid.String, toId)
+		if err != nil {
 			return fmt.Errorf("MergeArtists: move mbid: %w", err)
+		}
+		moved, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("MergeArtists: move mbid: %w", err)
+		}
+		if id, err := uuid.Parse(fromMbid.String); moved == 0 && err == nil && id != uuid.Nil {
+			credit := db.CreditByMbid(id)
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM artist_credit_splits WHERE credit = ?`, credit); err != nil {
+				return fmt.Errorf("MergeArtists: mbid pointer: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO artist_credit_splits (credit, position, artist_id, parts) VALUES (?, 0, ?, 1)`,
+				credit, toId); err != nil {
+				return fmt.Errorf("MergeArtists: mbid pointer: %w", err)
+			}
 		}
 	}
 	if err := cleanOrphanedEntries(ctx, tx); err != nil {
@@ -686,9 +706,10 @@ func (s *Sqlite) MergeArtists(ctx context.Context, fromId, toId int32, replaceIm
 // and deletes fromId (koito-spin: a collaboration credit stored as one
 // artist, "Courtney Barnett & Kurt Vile"). Listens stay on their tracks. The
 // first artist takes fromId's place as primary artist; the others are added
-// as featured artists. fromId's MusicBrainz ID, name and aliases are saved
-// as credits of toIds (artist_credit_splits), so a later scrobble with any of
-// them goes to toIds instead of creating fromId again. Nothing else is
+// as featured artists. fromId's MusicBrainz ID, name and aliases, and the
+// MusicBrainz IDs of artists merged into it, are saved as credits of toIds
+// (artist_credit_splits), so a later scrobble with any of them goes to toIds
+// instead of creating fromId again. Nothing else is
 // cleaned up: every track and album keeps the artists it had, plus toIds.
 func (s *Sqlite) SplitArtist(ctx context.Context, fromId int32, toIds []int32) error {
 	if len(toIds) < 2 {
@@ -770,6 +791,27 @@ func (s *Sqlite) SplitArtist(ctx context.Context, fromId int32, toIds []int32) e
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("SplitArtist: aliases: %w", err)
+	}
+	// And the one-artist credits pointing at fromId (the MusicBrainz IDs of
+	// artists merged into it), which would otherwise go with it.
+	rows, err = tx.QueryContext(ctx,
+		`SELECT credit FROM artist_credit_splits WHERE artist_id = ? AND parts = 1`, fromId)
+	if err != nil {
+		return fmt.Errorf("SplitArtist: pointers: %w", err)
+	}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			return fmt.Errorf("SplitArtist: pointers: %w", err)
+		}
+		if !slices.Contains(credits, c) {
+			credits = append(credits, c)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("SplitArtist: pointers: %w", err)
 	}
 
 	// Deleting fromId removes its own track and album rows (ON DELETE
