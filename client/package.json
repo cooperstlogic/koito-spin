@@ -38,7 +38,7 @@
     "@vanilla-extract/vite-plugin": "^5.2.2",
     "tailwindcss": "^4.3.0",
     "typescript": "^6.0.3",
-    "vite": "^8.0.11",
+    "vite": "^8.1.7",
     "vite-tsconfig-paths": "^6.1.1"
   },
   "packageManager": "yarn@4.14.1"
