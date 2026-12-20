@@ -112,7 +112,7 @@ func matchArtistsByMBIDMappings(ctx context.Context, d db.ArtistStore, opts Asso
 		})
 		if err == nil {
 			l.Debug().Msgf("Artist '%s' found by Name", a.Artist)
-			if artist.MbzID == nil {
+			if artist.MbzID == nil || *artist.MbzID == uuid.Nil {
 				err := d.UpdateArtist(ctx, db.UpdateArtistOpts{
 					ID:            artist.ID,
 					MusicBrainzID: a.Mbid,
@@ -121,15 +121,17 @@ func matchArtistsByMBIDMappings(ctx context.Context, d db.ArtistStore, opts Asso
 					l.Err(err).Msg("matchArtistsByMBIDMappings: failed to update artist with MusicBrainz ID")
 					return nil, fmt.Errorf("matchArtistsByMBIDMappings: %w", err)
 				}
+				artist.MbzID = &a.Mbid
 				l.Debug().Msgf("Updated artist '%s' with MusicBrainz ID", artist.Name)
 			} else {
-				l.Warn().Msgf("Attempted to update artist %s with MusicBrainz ID, but an existing ID was already found", artist.Name)
-			}
-			err = d.UpdateArtist(ctx, db.UpdateArtistOpts{ID: artist.ID, MusicBrainzID: a.Mbid})
-			if err != nil {
-				l.Err(err).Msgf("matchArtistsByMBIDMappings: Failed to associate artist '%s' with MusicBrainz ID", artist.Name)
-			} else {
-				artist.MbzID = &a.Mbid
+				// koito-spin: keep the artist's own ID. Upstream overwrote it
+				// here, so the old ID then found nothing. Nor is the new ID
+				// saved as a pointer to this artist: a name match is weak
+				// evidence when MusicBrainz gives the two names different
+				// IDs (two acts with one name), and a pointer would tie
+				// the ID to this artist for good. The listen still goes to
+				// the artist found by name, as before.
+				l.Debug().Msgf("Artist '%s' already has MusicBrainz ID %s; not replacing it with %s", artist.Name, *artist.MbzID, a.Mbid)
 			}
 			result = append(result, artist)
 			continue
@@ -184,6 +186,13 @@ func matchArtistsByMBID(ctx context.Context, d db.ArtistStore, opts AssociateArt
 	for _, id := range opts.ArtistMbzIDs {
 		if artistExistsByMbzID(id, existing) || artistExistsByMbzID(id, result) {
 			l.Debug().Msgf("Artist with MusicBrainz ID %s already found, skipping...", id)
+			continue
+		}
+		// koito-spin: an ID a mapping already handled. Its artist may not
+		// carry it: one found by name keeps its own ID, and a split credit's
+		// artists have theirs.
+		if id != uuid.Nil && slices.ContainsFunc(opts.ArtistMbidMap, func(m ArtistMbidMap) bool { return m.Mbid == id }) {
+			l.Debug().Msgf("MusicBrainz ID %s already handled by its name mapping, skipping...", id)
 			continue
 		}
 		if id == uuid.Nil {
