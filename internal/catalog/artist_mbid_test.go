@@ -73,3 +73,34 @@ func TestSubmitListen_NameMatchGivesMbidToArtistWithout(t *testing.T) {
 	assert.Equal(t, mbid, artistMbid(t, store, "Cat Stevens"))
 	assert.Equal(t, 1, countOf(t, store, `SELECT COUNT(*) FROM artists`))
 }
+
+func TestSubmitListen_NameMatchWithMoreIDsThanMappingsMakesNoDuplicate(t *testing.T) {
+	// A ListenBrainz payload can list more artist IDs than name mappings.
+	// The mapped ID that matched an artist by name must not be looked up
+	// again by ID, which would create a second artist with that name.
+	store := newTestDB()
+	own := uuid.MustParse("00000000-0000-0000-0000-00000000ca70")
+	other := uuid.MustParse("00000000-0000-0000-0000-00000000ca71")
+	guest := uuid.MustParse("00000000-0000-0000-0000-00000000ca73")
+	submitMappedListen(t, store, "Cat Stevens", own, "Wild World")
+
+	mbzc := &mbz.MbzMockCaller{Artists: map[uuid.UUID]*mbz.MusicBrainzArtist{
+		other: {Name: "Cat Stevens"},
+		guest: {Name: "Other Guy"},
+	}}
+	require.NoError(t, catalog.SubmitListen(context.Background(), store, catalog.SubmitListenOpts{
+		MbzCaller:          mbzc,
+		ArtistNames:        []string{"Cat Stevens", "Other Guy"},
+		Artist:             "Cat Stevens",
+		ArtistMbzIDs:       []uuid.UUID{other, guest},
+		ArtistMbidMappings: []catalog.ArtistMbidMap{{Artist: "Cat Stevens", Mbid: other}},
+		TrackTitle:         "Father and Son",
+		ReleaseTitle:       "Father and Son (single)",
+		Time:               time.Now(),
+		UserID:             1,
+	}))
+
+	assert.Equal(t, "Cat Stevens | Other Guy", creditedTo(t, store, "Father and Son"))
+	assert.Equal(t, 1, countOf(t, store, `SELECT COUNT(*) FROM artists_with_name WHERE name = 'Cat Stevens'`))
+	assert.Equal(t, own, artistMbid(t, store, "Cat Stevens"))
+}

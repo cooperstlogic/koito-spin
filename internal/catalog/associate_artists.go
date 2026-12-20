@@ -188,6 +188,13 @@ func matchArtistsByMBID(ctx context.Context, d db.ArtistStore, opts AssociateArt
 			l.Debug().Msgf("Artist with MusicBrainz ID %s already found, skipping...", id)
 			continue
 		}
+		// koito-spin: an ID a mapping already handled. Its artist may not
+		// carry it: one found by name keeps its own ID, and a split credit's
+		// artists have theirs.
+		if id != uuid.Nil && slices.ContainsFunc(opts.ArtistMbidMap, func(m ArtistMbidMap) bool { return m.Mbid == id }) {
+			l.Debug().Msgf("MusicBrainz ID %s already handled by its name mapping, skipping...", id)
+			continue
+		}
 		if id == uuid.Nil {
 			l.Warn().Msg("Provided artist has uuid.Nil MusicBrainzID")
 			return matchArtistsByNames(ctx, opts.ArtistNames, result, d, opts)
