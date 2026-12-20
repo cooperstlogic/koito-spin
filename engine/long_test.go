@@ -678,6 +678,8 @@ func TestAuth(t *testing.T) {
 	t.Logf("Login request response: %s - %s", resp.Status, respBytes)
 	require.NoError(t, err)
 	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, http.SameSiteLaxMode, resp.Cookies()[0].SameSite, "session cookie must not be sent on cross-site POSTs")
+	assert.Equal(t, "frame-ancestors 'none'", resp.Header.Get("Content-Security-Policy"))
 	s := resp.Cookies()[0].Value
 	require.NotEmpty(t, s)
 
