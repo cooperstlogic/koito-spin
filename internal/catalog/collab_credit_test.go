@@ -11,6 +11,7 @@ import (
 	"github.com/gabehf/koito/internal/db"
 	"github.com/gabehf/koito/internal/db/sqlite"
 	"github.com/gabehf/koito/internal/mbz"
+	"github.com/gabehf/koito/internal/models"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -378,4 +379,108 @@ func TestSplitArtist_KeepsAlbumCredits(t *testing.T) {
 	assert.Equal(t, 1, countOf(t, store,
 		`SELECT COUNT(*) FROM artist_releases WHERE release_id = ? AND artist_id = ?`, album, to[1].ID),
 		"Kurt Vile is an album artist")
+}
+
+// koito-spin: merging an artist into one that has a MusicBrainz ID of its
+// own keeps the merged artist's ID as a pointer to the target, so a scrobble
+// with it lands on the target instead of creating the merged artist again.
+func TestMergeArtists_KeepsMergedMusicBrainzID(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	cat := uuid.MustParse("00000000-0000-0000-0000-00000000ca75")
+	yusuf := uuid.MustParse("00000000-0000-0000-0000-00000000f05f")
+	islam := uuid.MustParse("00000000-0000-0000-0000-0000000015a1")
+	// MusicBrainz is up and knows Yusuf by both names, so without the
+	// pointer the alias lookup would find Cat Stevens with another ID and
+	// create Yusuf again.
+	mbzc := &mbz.MbzMockCaller{Artists: map[uuid.UUID]*mbz.MusicBrainzArtist{
+		yusuf: {Name: "Yusuf", Aliases: []mbz.MusicBrainzArtistAlias{{Name: "Cat Stevens"}}},
+	}}
+	listen := func(artist string, mbid uuid.UUID, title string) catalog.SubmitListenOpts {
+		return catalog.SubmitListenOpts{
+			MbzCaller:          mbzc,
+			ArtistNames:        []string{artist},
+			Artist:             artist,
+			ArtistMbidMappings: []catalog.ArtistMbidMap{{Artist: artist, Mbid: mbid}},
+			TrackTitle:         title,
+			ReleaseTitle:       "Some Album",
+			Time:               time.Now(),
+			UserID:             1,
+		}
+	}
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Cat Stevens", cat, "Wild World")))
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Yusuf", yusuf, "Roadsinger")))
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Yusuf Islam", islam, "A Is for Allah")))
+	get := func(id uuid.UUID) *models.Artist {
+		a, err := store.GetArtist(ctx, db.GetArtistOpts{MusicBrainzID: id})
+		require.NoError(t, err)
+		return a
+	}
+	target, from, older := get(cat), get(yusuf), get(islam)
+
+	// An older merge into Yusuf left a pointer at Yusuf; the next merge
+	// moves it to the target.
+	require.NoError(t, store.MergeArtists(ctx, older.ID, from.ID, false))
+	ids, err := store.GetArtistCreditSplit(ctx, db.CreditByMbid(islam))
+	require.NoError(t, err)
+	assert.Equal(t, []int32{from.ID}, ids)
+
+	require.NoError(t, store.MergeArtists(ctx, from.ID, target.ID, false))
+	require.Equal(t, 1, countOf(t, store, `SELECT COUNT(*) FROM artists`))
+	assert.Equal(t, cat, *get(cat).MbzID, "the target keeps its own ID")
+	for _, id := range []uuid.UUID{yusuf, islam} {
+		ids, err := store.GetArtistCreditSplit(ctx, db.CreditByMbid(id))
+		require.NoError(t, err)
+		assert.Equal(t, []int32{target.ID}, ids, "pointer for %s", id)
+	}
+
+	// A scrobble with the merged ID, as a mapping or as a list of IDs, under
+	// a name the target isn't known by, goes to the target.
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Yusuf / Cat Stevens", yusuf, "Peace Train")))
+	opts := listen("Yusuf / Cat Stevens", yusuf, "Morning Has Broken")
+	opts.ArtistMbidMappings = nil
+	opts.ArtistMbzIDs = []uuid.UUID{yusuf}
+	require.NoError(t, catalog.SubmitListen(ctx, store, opts))
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Yusuf Islam", islam, "I Look I See")))
+	assert.Equal(t, 1, countOf(t, store, `SELECT COUNT(*) FROM artists`), "the merged artist came back")
+	assert.Equal(t, "Cat Stevens", creditedTo(t, store, "Peace Train"))
+	assert.Equal(t, "Cat Stevens", creditedTo(t, store, "Morning Has Broken"))
+	assert.Equal(t, "Cat Stevens", creditedTo(t, store, "I Look I See"))
+	assert.Equal(t, cat, *get(cat).MbzID, "the target still has its own ID")
+}
+
+// koito-spin: splitting an artist passes on the IDs of artists merged into
+// it, so a scrobble with one goes to the artists it was split into.
+func TestSplitArtist_KeepsMergedMusicBrainzIDs(t *testing.T) {
+	store := newTestDB()
+	ctx := context.Background()
+	collabID := uuid.MustParse("00000000-0000-0000-0000-00000000c011")
+	mergedID := uuid.MustParse("00000000-0000-0000-0000-00000000c012")
+	listen := func(artist string, mbid uuid.UUID, title string) catalog.SubmitListenOpts {
+		return catalog.SubmitListenOpts{
+			MbzCaller:          &mbz.MbzMockCaller{},
+			ArtistNames:        []string{artist},
+			Artist:             artist,
+			ArtistMbidMappings: []catalog.ArtistMbidMap{{Artist: artist, Mbid: mbid}},
+			TrackTitle:         title,
+			ReleaseTitle:       "Mermaid Avenue",
+			Time:               time.Now(),
+			UserID:             1,
+		}
+	}
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Billy Bragg & Wilco", collabID, "California Stars")))
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Bragg and Wilco", mergedID, "Ingrid Bergman")))
+	collab, err := store.GetArtist(ctx, db.GetArtistOpts{MusicBrainzID: collabID})
+	require.NoError(t, err)
+	merged, err := store.GetArtist(ctx, db.GetArtistOpts{MusicBrainzID: mergedID})
+	require.NoError(t, err)
+	require.NoError(t, store.MergeArtists(ctx, merged.ID, collab.ID, false))
+
+	_, err = catalog.SplitArtist(ctx, store, collab.ID, []string{"Billy Bragg", "Wilco"})
+	require.NoError(t, err)
+	require.Equal(t, 2, countOf(t, store, `SELECT COUNT(*) FROM artists`))
+
+	require.NoError(t, catalog.SubmitListen(ctx, store, listen("Bragg/Wilco", mergedID, "Hesitating Beauty")))
+	assert.Equal(t, 2, countOf(t, store, `SELECT COUNT(*) FROM artists`), "the merged artist came back")
+	assert.Equal(t, "Billy Bragg | Wilco", creditedTo(t, store, "Hesitating Beauty"))
 }
