@@ -738,7 +738,7 @@ func TestAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 201, resp.StatusCode)
 	var response struct {
-		Key string `json:"key"}`
+		Key string `json:"key"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&response))
 	require.NotEmpty(t, response.Key)
@@ -782,6 +782,8 @@ func TestAuth(t *testing.T) {
 	resp, err = http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	require.Equal(t, 204, resp.StatusCode)
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, http.SameSiteLaxMode, resp.Cookies()[0].SameSite, "the cookie that clears the session is Lax too")
 
 	// attempts to create an api key - unauthorized
 	req, err = http.NewRequest("POST", host()+"/apis/web/v1/user/apikeys", strings.NewReader(`{"label":"testing"}`))
@@ -793,6 +795,16 @@ func TestAuth(t *testing.T) {
 	resp, err = http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	require.Equal(t, 401, resp.StatusCode)
+}
+
+func TestSecurityHeadersOutsideAPI(t *testing.T) {
+	// an image path that doesn't exist: not the API, and an error response
+	resp, err := http.Get(host() + "/image/not-a-uuid/x")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, "DENY", resp.Header.Get("X-Frame-Options"))
+	assert.Equal(t, "frame-ancestors 'none'", resp.Header.Get("Content-Security-Policy"))
+	assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"))
 }
 
 func TestDeleteListen(t *testing.T) {
