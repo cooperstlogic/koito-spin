@@ -68,6 +68,7 @@ func LoginHandler(store db.UserStore) http.HandlerFunc {
 			Path:     "/",
 			HttpOnly: true,
 			Secure:   isHTTPS(r),
+			SameSite: http.SameSiteLaxMode,
 		})
 
 		l.Debug().Msgf("LoginHandler: User %d authenticated", user.ID)
@@ -98,6 +99,7 @@ func LogoutHandler(store db.UserStore) http.HandlerFunc {
 			Path:     "/",
 			HttpOnly: true,
 			Secure:   isHTTPS(r),
+			SameSite: http.SameSiteLaxMode,
 			MaxAge:   -1,
 		})
 

@@ -63,6 +63,10 @@ RUN apt-get update && \
 	apt-get install -y libvips42  && \
 	rm -rf /var/lib/apt/lists/*
 
+# The config directory belongs to 10001, so a new volume mounted there gets that owner too and
+# Koito can run as a non-root user (user: "10001:10001" in Compose) without a manual chown.
+RUN mkdir -p /etc/koito && chown 10001:10001 /etc/koito
+
 COPY --from=backend /app/app ./app
 COPY --from=frontend /client/build ./client/build
 COPY --from=frontend /client/public ./client/public
